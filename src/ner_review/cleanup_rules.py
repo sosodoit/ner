@@ -31,8 +31,26 @@ ELECTION_CONTEXT = re.compile(r"\s*(?:(?:에|으로|을|를|의)\s*)?(?:출마|�
 FREQUENCY = re.compile(r"(?:(?:연|월|주|일|매년|매월|매주|매일)\s*\d+\s*회|\d+\s*(?:년|개월|달|주|일)(?:에|당)\s*\d+\s*회)")
 FIRST_DAY = re.compile(r"((?:새해|신년|올해)\s*첫날)인(\s*)(1일)")
 HALF_YEAR_EVENT = re.compile(r"(상반기|하반기)(\s+)(.+)", re.DOTALL)
+DATE_RELATIVE = re.compile(r"\s*(?:전|후)(?:\s*부터)?(?=$|[\s,.!?·’”)]|은|는|이|가|을|를|의|에|인)")
+DATE_DURING = re.compile(r"\s+중(?=$|[\s,.!?·’”)]|에|으로)")
+YEAR_NAME = re.compile(r"(갑|을|병|정|무|기|경|신|임|계)(자|축|인|묘|진|사|오|미|신|유|술|해)년")
 # 이 항목은 과거 승인문과 같아도 의미 검수가 필요하므로 완료로 확정하지 않는다.
-REQUIRED_REVIEW_RULES = ("EXT_E003_EV_001", "EXT_E003_PS_003")
+REQUIRED_REVIEW_RULES = ("EXT_E003_EV_001", "EXT_E003_EV_002", "EXT_E003_PS_003")
+
+
+def date_extension(name, following):
+    """날짜의 시작·상대 시점·월중 범위에서 명확한 뒷말만 태그 안에 포함한다."""
+    if following.startswith("부터") and not name.endswith("부터"):
+        return "부터", "B-DATE-FROM"
+    if re.fullmatch(r"\d+\s*(?:년|개월|달|주|일)", name):
+        match = DATE_RELATIVE.match(following)
+        if match:
+            return match[0], "B-DATE-RELATIVE"
+    if re.fullmatch(r"(?:\d{4}년\s*)?\d{1,2}월", name):
+        match = DATE_DURING.match(following)
+        if match:
+            return match[0], "B-DATE-DURING"
+    return "", ""
 
 
 @cache
@@ -77,8 +95,11 @@ def mistag_actions(form, entities=None):
             if rule == "EXT_E003_EV_001":
                 status = "manual"
                 reason += " / 사업·과정의 행사명 해당 여부는 의미 검수 필요"
+            if rule == "EXT_E003_EV_002":
+                status = "manual"
+                reason += " / 혁명·칙령의 역사적 사건 여부는 의미 검수 필요, EV 유지"
             if rule == "EXT_E003_PS_003":
-                alias = re.search(r"별명|별칭|애칭|닉네임", form[b:b+120])
+                alias = re.search(r"별명|별칭|애칭|닉네임|[’'”](?:으)?로\s*(?:이름|불리|알려|통하|유명)", form[b:b+120])
                 status = "excluded" if alias else "manual"
                 reason += " / 별명은 PS 유지" if alias else " / 호칭과 별명 구별 필요"
             if rule == "EXT_E003_OG_001" and not TITLE_END.match(form, match.end()):
@@ -92,13 +113,41 @@ def mistag_actions(form, entities=None):
                 rule = "B-GEO-TITLE"
                 status = "apply" if political else "manual"
                 reason = "지역명 뒤 직위 / 인명·선거 문맥 확인"
+        if tag == "AF" and name.strip().upper() == "PPT":
+            rule, status, reason = "B-SOFTWARE-ALIAS", "apply", "파워포인트의 약칭 PPT는 AF 제외"
         # 수량·반복 횟수와 달력 날짜를 분리한다.
         if tag == "DT" and FREQUENCY.fullmatch(name.strip()):
             rule, status, reason = "B-FREQUENCY", "apply", "연·월·주·일 단위 반복 횟수는 DT 제외"
         day = FIRST_DAY.fullmatch(name) if tag == "DT" else None
         if day:
             rule, status, reason = "B-FIRST-DAY", "apply", "새해 첫날과 1일을 분리하고 연결어 '인'은 태그 밖에 둠"
-            replacement = f"<{day[1]}: DT>인{day[2]}<{day[3]}: DT>"
+            suffix, _ = date_extension(day[3],form[b:])
+            b += len(suffix)
+            replacement = f"<{day[1]}: DT>인{day[2]}<{day[3]}{suffix}: DT>"
+        # 연도와 간지년은 실제 같은 해를 뜻할 때만 합친다.
+        year_name = YEAR_NAME.fullmatch(name) if tag == "DT" else None
+        if year_name and index and not rule:
+            pa,pb,_,_,year,previous_tag = entities[index-1]
+            gap = form[pb:a]
+            year_match = re.fullmatch(r"(\d{4})년",year)
+            if previous_tag.removeprefix("REVIEW_") == "DT" and year_match and gap.isspace():
+                value = int(year_match[1])-4
+                stem = ("갑","을","병","정","무","기","경","신","임","계")[value % 10]
+                branch = ("자","축","인","묘","진","사","오","미","신","유","술","해")[value % 12]
+                if name == stem+branch+"년":
+                    merged = year+gap+name
+                    suffix, _ = date_extension(merged,form[b:])
+                    actions.append(dict(rule="B-YEAR-ALIAS",status="apply",a=pa,b=b+len(suffix),
+                                        before=form[pa:b+len(suffix)],after=f"<{merged}{suffix}: DT>",
+                                        reason="같은 해인 연도와 간지년을 병합"))
+                    continue
+        if tag == "DT" and not rule:
+            suffix, boundary_rule = date_extension(name,form[b:])
+            if suffix:
+                actions.append(dict(rule=boundary_rule,status="apply",a=a,b=b+len(suffix),
+                                    before=form[a:b+len(suffix)],after=f"<{name}{suffix}: DT>",
+                                    reason="날짜의 시작·상대 시점·월중 범위 포함"))
+                continue
         # 연도 DT 뒤 EV 안의 상·하반기는 날짜 범위로 옮긴다. 사업 EV의 의미 판단은 남긴다.
         period = HALF_YEAR_EVENT.fullmatch(name) if tag == "EV" else None
         if period and index:

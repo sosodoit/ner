@@ -11,6 +11,7 @@ from operator import itemgetter
 from psycopg.rows import dict_row
 
 from src.config import get_postgre_connect
+from src.data_processing.prepare.tagged_text import review_entities
 
 ENTITY_PATTERN = re.compile(r"<([^<>:]+):\s*(PS|LC|OG|AF|DT|EV)>")
 
@@ -37,7 +38,7 @@ ARTICLE_SQL = """
 """
 
 
-def _sentence(row):
+def _sentence(row, *, complete_titles=False):
     sentence_id = row["sentence_id"]
     form = row["form"]
     decision = None
@@ -50,7 +51,7 @@ def _sentence(row):
         )}
         rule_ids = (row["candidate_rule_ids"] or "").split(",")
         decision["candidate_rule_ids"] = [value.strip() for value in rule_ids if value.strip()]
-        entities = [
+        entities = review_entities(sentence_id, form) if complete_titles else [
             {"entity_id": f"{sentence_id}.E{i}", "target_span": match[0],
              "target_type": match[2], "rule_evidence": []}
             for i, match in enumerate(ENTITY_PATTERN.finditer(form), 1)
@@ -59,7 +60,7 @@ def _sentence(row):
             "sentence_rule_evidence": row["rule_evidence"] or []}
 
 
-def load_response_documents(doc_ids, *, data_version, press):
+def load_response_documents(doc_ids, *, data_version, press, complete_titles=False):
     """한 배치의 ID만 조회한다. API 실행 전에 DB 연결을 반환한다."""
     with get_postgre_connect() as conn, conn.cursor(row_factory=dict_row) as cursor:
         cursor.execute(ARTICLE_SQL, {"ids": list(doc_ids), "version": data_version, "press": press})
@@ -69,10 +70,10 @@ def load_response_documents(doc_ids, *, data_version, press):
         article = list(article)
         first = article[0]
         paragraphs = [
-            {"id": paragraph_id, "sentence": [_sentence(row) for row in paragraph]}
+            {"id": paragraph_id, "sentence": [_sentence(row, complete_titles=complete_titles) for row in paragraph]}
             for paragraph_id, paragraph in groupby(article, itemgetter("paragraph_id"))
         ]
         metadata = {field: first[field] for field in ("author", "date", "topic", "original_topic")}
         metadata.update(title=first["document_title"], publisher=press)
-        documents.append({"id": doc_id, "metadata": metadata, "paragraph": paragraphs})
+        documents.append({"id": doc_id, "metadata": metadata, "paragraph": paragraphs, "complete_titles": complete_titles})
     return documents

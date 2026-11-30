@@ -223,10 +223,12 @@ def format_decision_block(item):
 # ***************************************************
 def prepare_document(document, system_prompt=None):
     sentences = extract_sentences(document)
+    from src.data_processing.prepare.tagged_text import plain
+    article_form = plain if document.get("complete_titles") else strip_tags
 
     # 기사 전체 원문 (태그 표기 제거, 문맥 판단용)
     article_text = "\n".join(
-        f"[{item['sentence_id']}] {strip_tags(item['text'])}"
+        f"[{item['sentence_id']}] {article_form(item['text'])}"
         for item in sentences
     )
 

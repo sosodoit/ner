@@ -44,6 +44,7 @@ DEFAULT_MAX_INPUT_CHARS = 120_000
 _TRUE_VALUES = {"true", "1", "t", "yes", "y"}
 _FALSE_VALUES = {"false", "0", "f", "no", "n", ""}
 _ENTITY_TAG_PATTERN = re.compile(r"<([^<>:]+):\s*(PS|LC|OG|AF|EV|DT)>")
+ENTITY_ORDER_SQL = "CAST(substring(r.entity_id from '[.]E([0-9]+)$') AS numeric) NULLS FIRST, r.entity_id NULLS FIRST"
 
 
 class DecisionCallError(RuntimeError):
@@ -232,7 +233,7 @@ def _merge_entity(entities: dict[str, dict[str, Any]], entity: dict[str, Any]) -
             current["rule_evidence"].append(item)
 
 
-def _target_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
+def _target_from_rows(rows: list[dict[str, Any]], *, complete_titles=False) -> dict[str, Any]:
     first = rows[0]
     entities: dict[str, dict[str, Any]] = {}
     sentence_rules: dict[tuple[Any, Any], dict[str, Any]] = {}
@@ -246,14 +247,14 @@ def _target_from_rows(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
     original_form = _none_if_nan(first.get("review_original_form")) or _none_if_nan(first.get("rule_form")) or ""
     if not entities:
-        for index, match in enumerate(_ENTITY_TAG_PATTERN.finditer(original_form), start=1):
-            sentence_id = first["review_sentence_id"]
-            entities[f"{sentence_id}.E{index}"] = {
-                "entity_id": f"{sentence_id}.E{index}",
-                "target_span": match.group(0),
-                "target_type": match.group(2),
-                "rule_evidence": [],
-            }
+        sentence_id = first["review_sentence_id"]
+        if complete_titles:
+            from src.data_processing.prepare.tagged_text import review_entities
+            entities = {e["entity_id"]: e for e in review_entities(sentence_id, original_form)}
+        else:
+            for index, match in enumerate(_ENTITY_TAG_PATTERN.finditer(original_form), start=1):
+                entity_id = f"{sentence_id}.E{index}"
+                entities[entity_id] = dict(entity_id=entity_id, target_span=match[0], target_type=match[2], rule_evidence=[])
 
     return {
         "data_version": first["review_data_version"],
@@ -272,6 +273,7 @@ def stream_review_targets(
     data_version: str | None = None,
     press: str | None = None,
     fetch_size: int = 200,
+    complete_title_versions=(),
 ) -> Iterator[dict[str, Any]]:
     """LLM검수 대상과 활성 룰 결과를 정렬된 문장 단위로 스트리밍한다."""
     conditions = ["h.review_method = 'LLM검수'"]
@@ -299,7 +301,8 @@ def stream_review_targets(
          AND r.doc_id = h.doc_id
          AND r.sentence_id = h.sentence_id
         WHERE {' AND '.join(conditions)}
-        ORDER BY h.press, h.data_version, h.doc_id, h.sentence_id, r.entity_id NULLS FIRST
+        ORDER BY h.press, h.data_version, h.doc_id, h.sentence_id,
+                 {ENTITY_ORDER_SQL}
     """
     with connection_factory() as connection:
         with connection.cursor(row_factory=dict_row) as cursor:
@@ -313,12 +316,12 @@ def stream_review_targets(
                 for row in chunk:
                     key = (row["review_data_version"], row["review_press"], row["review_doc_id"], row["review_sentence_id"])
                     if current_key is not None and key != current_key:
-                        yield _target_from_rows(current_rows)
+                        yield _target_from_rows(current_rows, complete_titles=current_key[0] in complete_title_versions)
                         current_rows = []
                     current_key = key
                     current_rows.append(row)
             if current_rows:
-                yield _target_from_rows(current_rows)
+                yield _target_from_rows(current_rows, complete_titles=current_key[0] in complete_title_versions)
 
 
 def build_decision_input(target: dict[str, Any], max_input_chars: int = DEFAULT_MAX_INPUT_CHARS) -> str:
@@ -580,6 +583,7 @@ def run_press(
     data_version: str | None = None,
     connection_factory: Callable[[], Any] = get_postgre_connect,
     client: Any | None = None,
+    complete_titles: bool = False,
     model: str = DECISION_MODEL,
     batch_size: int = DEFAULT_BATCH_SIZE,
     max_workers: int = DEFAULT_MAX_WORKERS,
@@ -641,7 +645,8 @@ def run_press(
             progress(event)
 
     with _client_context(client, request_timeout_seconds) as api_client:
-        targets = stream_review_targets(connection_factory, data_version=data_version, press=press)
+        targets = stream_review_targets(connection_factory, data_version=data_version, press=press,
+                                        complete_title_versions=(data_version,) if complete_titles else ())
         pending_batch: list[dict[str, Any]] = []
         selected_count = 0
         for target in targets:
