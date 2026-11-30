@@ -3,10 +3,8 @@
 #---------------------------------------------------------------------------------------------------------
 # 기본 설정 - 라이브러리 불러오기
 #---------------------------------------------------------------------------------------------------------
-import os
 import re
 import html
-import hmac
 import hashlib
 import streamlit as st
 
@@ -14,6 +12,7 @@ import streamlit as st
 # 기본 설정 - 검수 공통 모듈 불러오기
 #---------------------------------------------------------------------------------------------------------
 from src.ner_review.response_input import ENTITY_PATTERN
+from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import load_review_rows, review_cache_version, invalidate_review_rows
 from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_entity_filter
@@ -27,6 +26,7 @@ from src.ner_review_app.modules._article_list_state import get_article_list_stat
 #---------------------------------------------------------------------------------------------------------
 # 기본 설정 - 오류 유형별 검출 룰
 #---------------------------------------------------------------------------------------------------------
+review_snapshot = None
 RULES_BY_TYPE = {
     "EXT_S003": ["EXT_S003"],
     "EXT_E003": [
@@ -165,14 +165,11 @@ RULE_NAMES = {
 }
 
 #---------------------------------------------------------------------------------------------------------
-# 기본 설정 - 페이지 크기 및 담당자 인증 설정
+# 기본 설정 - 페이지 크기 및 태그 패턴
 #---------------------------------------------------------------------------------------------------------
 ERROR_TYPES = tuple(ERROR_TYPE_NAMES)
 PAGE_SIZE = 10
 TAGGED_ENTITY_PATTERN = re.compile(ENTITY_TAG_PATTERN)
-REVIEWER_CREDENTIAL_ENV_PREFIX = "NER_REVIEWER_"
-REVIEWER_QUERY_PARAM = "reviewer"
-REVIEWER_TOKEN_QUERY_PARAM = "reviewer_token"
 BATCH_REVIEW_METHOD = "일괄처리"
 #---------------------------------------------------------------------------------------------------------
 # 기본 설정 - 검수 판정 및 오류 안내 문구
@@ -199,62 +196,6 @@ RESPONSE_ERROR_MESSAGES = {
 
 
 #---------------------------------------------------------------------------------------------------------
-# 기능 - 담당자 계정 조회 및 로그인 인증
-#---------------------------------------------------------------------------------------------------------
-def get_reviewer_credentials():
-    credentials = {}
-    for index in range(1, 5):
-        name = os.getenv(f"{REVIEWER_CREDENTIAL_ENV_PREFIX}{index}_NAME")
-        password = os.getenv(f"{REVIEWER_CREDENTIAL_ENV_PREFIX}{index}_PASSWORD")
-        if name and password:
-            credentials[name] = password
-    return credentials
-
-
-def authenticate_reviewer():
-    credentials = get_reviewer_credentials()
-    authenticated_assignee = st.session_state.get("authenticated_assignee")
-    if authenticated_assignee in credentials:
-        return authenticated_assignee
-
-    query_assignee = st.query_params.get(REVIEWER_QUERY_PARAM)
-    query_token = st.query_params.get(REVIEWER_TOKEN_QUERY_PARAM)
-    if query_assignee in credentials and query_token:
-        expected_token = hmac.new(
-            credentials[query_assignee].encode("utf-8"),
-            query_assignee.encode("utf-8"),
-            hashlib.sha256,
-        ).hexdigest()
-        if hmac.compare_digest(query_token, expected_token):
-            st.session_state.authenticated_assignee = query_assignee
-            return query_assignee
-
-    st.info("NER 검수 담당자 인증")
-    if not credentials:
-        st.error("검수 담당자 계정이 설정되지 않았습니다.")
-        st.stop()
-
-    with st.form("reviewer_login"):
-        assignee = st.selectbox("담당자", sorted(credentials))
-        password = st.text_input("비밀번호", type="password")
-        submitted = st.form_submit_button("검수 화면 입장", type="primary")
-
-    if submitted:
-        if credentials.get(assignee) == password:
-            st.session_state.authenticated_assignee = assignee
-            st.query_params[REVIEWER_QUERY_PARAM] = assignee
-            st.query_params[REVIEWER_TOKEN_QUERY_PARAM] = hmac.new(
-                password.encode("utf-8"),
-                assignee.encode("utf-8"),
-                hashlib.sha256,
-            ).hexdigest()
-            st.rerun()
-        st.error("담당자 또는 비밀번호가 올바르지 않습니다.")
-
-    st.stop()
-
-
-#---------------------------------------------------------------------------------------------------------
 # 기능 - 문장별 위젯 키 및 수정 상태 관리
 #---------------------------------------------------------------------------------------------------------
 def review_widget_key(prefix, sentence_key):
@@ -266,12 +207,24 @@ def review_value_key(sentence_key):
     return review_widget_key("modified_value", sentence_key)
 
 
+def restore_review_widgets(sentence_key, item):
+    saved = (item["review_storage"], item["modified_form"], item["review_status"], item["is_modified"])
+    saved_key = review_widget_key("saved_review", sentence_key)
+    value_key = review_value_key(sentence_key)
+    status_key = review_widget_key("review_status", sentence_key)
+    if st.session_state.get(saved_key) != saved:
+        st.session_state[value_key] = item["modified_form"]
+        st.session_state[status_key] = item["review_status"] or "미완료"
+        st.session_state[saved_key] = saved
+    st.session_state[review_widget_key("modified_form", sentence_key)] = st.session_state[value_key]
+
+
 def get_modified_form(sentence_key, item):
     return st.session_state.get(
         review_value_key(sentence_key),
         st.session_state.get(
             review_widget_key("modified_form", sentence_key),
-            item.get("modified_form") or item.get("original_form") or "",
+            item["modified_form"],
         ),
     )
 
@@ -286,7 +239,7 @@ def mark_review_complete(status_key):
 
 
 def is_modified_form(current_form, original_form):
-    return (current_form or "") != (original_form or "")
+    return current_form is not None and current_form != (original_form or "")
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -383,8 +336,6 @@ def mark_review_complete_if_modified(
         or review_method != BATCH_REVIEW_METHOD
         or was_completed
     )
-    if was_completed:
-        st.session_state[review_widget_key("revised", modified_key)] = True
     if item and assignee and should_save:
         save_review_item(item, assignee, current_form, "완료")
     elif item and review_method == BATCH_REVIEW_METHOD:
@@ -414,8 +365,7 @@ def mark_no_issue_if_unmodified(
     if (
         item
         and assignee
-        and review_method != BATCH_REVIEW_METHOD
-        and item.get("review_storage") != "add"
+        and (review_method != BATCH_REVIEW_METHOD or item.get("review_storage") == "add")
     ):
         save_review_item(item, assignee, original_form, "완료")
     elif item and item.get("review_storage") != "add" and review_method == BATCH_REVIEW_METHOD:
@@ -435,7 +385,7 @@ def save_review_page(review_updates, assignee, status_changed=True):
         UPDATE public.ner_human_review
         SET modified_form = %s,
             review_status = %s,
-            is_modified = %s,
+            is_modified = coalesce(%s, original_form) IS DISTINCT FROM original_form,
             updated_at = CASE
                 WHEN %s = '완료' THEN CURRENT_TIMESTAMP
                 ELSE NULL
@@ -469,7 +419,7 @@ def save_review_item(item, assignee, modified_form, review_status):
             (
                 modified_form,
                 review_status,
-                is_modified_form(modified_form, item.get("original_form")),
+                modified_form,
                 review_status,
                 item["data_version"],
                 item["press"],
@@ -499,7 +449,8 @@ def save_review_add_item(item, assignee, modified_form, review_status):
             modified_form = EXCLUDED.modified_form,
             review_method = EXCLUDED.review_method,
             review_status = EXCLUDED.review_status,
-            is_modified = EXCLUDED.is_modified,
+            is_modified = coalesce(EXCLUDED.modified_form, ner_human_review_add.original_form)
+                          IS DISTINCT FROM ner_human_review_add.original_form,
             updated_at = EXCLUDED.updated_at
     """
     with get_postgre_connect() as conn:
@@ -534,12 +485,10 @@ def save_review_draft(item, assignee, review_method=None):
     # 화면에서 사라진 text_area의 위젯 상태가 정리되어도 유지되도록 별도 상태에 보관한다.
     st.session_state[review_value_key(sentence_key)] = modified_form
     review_status = st.session_state.get(status_key, item.get("review_status") or "미완료")
-    if review_method == BATCH_REVIEW_METHOD:
+    if review_method == BATCH_REVIEW_METHOD and item.get("review_storage") != "add":
         # 일괄처리 모드는 완료 버튼과 일괄 저장 버튼이 상태 변경을 담당한다.
         return
-    if item.get("review_storage") == "add":
-        return
-    if is_modified_form(modified_form, item.get("original_form")):
+    if modified_form != item.get("modified_form"):
         review_status = "미완료"
         st.session_state[status_key] = review_status
     save_review_item(item, assignee, modified_form, review_status)
@@ -566,6 +515,12 @@ def fetch_press_versions():
         press = row["press"]
         press_versions.setdefault(press, []).append(data_version)
     return press_versions
+
+
+def fetch_review_snapshot():
+    # 노트북 등 다른 프로세스의 커밋 뒤에는 이전 목록·본문 캐시를 재사용하지 않는다.
+    with get_postgre_connect() as conn:
+        return conn.execute("SELECT pg_current_snapshot()::text AS version").fetchone()["version"]
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -756,19 +711,19 @@ def review_list_ctes(
     doc_id=None,
 ):
     """기사 목록과 개체 선택 목록에 동일한 배정·검수 조건을 적용한다."""
-    result_filter = response_review_status if response_review_status in ("error", "normal") else "전체"
+    # 휴먼검수의 결과 선택은 개체 판정 필터가 아닌 기사 분류 필터.
+    result_filter = (
+        response_review_status
+        if review_method != HUMAN_REVIEW_METHOD and response_review_status in ("error", "normal")
+        else "전체"
+    )
     filter_ctes, params = review_filter_ctes(
         selected_press, data_versions, selected_types, response_review_needed, result_filter, doc_id,
     )
     params.extend([selected_press, list(data_versions), doc_id])
     category = []
-    if review_method == HUMAN_REVIEW_METHOD:
-        category.append("""((ra.final_result = 'error' AND s.human_error)
-                         OR (ra.final_result = 'normal' AND s.rule_detected))""")
-        if response_review_status != "전체":
-            category.append("ra.final_result = %s")
-            params.append("error" if response_review_status == "error" else "normal")
-    elif review_method:
+    sentence_source = "human_review_sentences" if review_method == HUMAN_REVIEW_METHOD else "review_sentences"
+    if review_method and review_method != HUMAN_REVIEW_METHOD:
         category.append("s.review_method = %s")
         params.append(review_method)
 
@@ -776,9 +731,16 @@ def review_list_ctes(
     params.append(assignee)
     filters = ["s.assignee = %s"]
     params.append(assignee)
+    if review_method == HUMAN_REVIEW_METHOD and response_review_status != "전체":
+        filters.append("s.final_result = %s")
+        params.append("error" if response_review_status == "error" else "normal")
     if completion_status != "전체":
-        filters.append("(s.article_completed = %s OR s.doc_id = %s)")
-        params.extend([completion_status == "완료", retained_doc_id])
+        if review_method == HUMAN_REVIEW_METHOD and completion_status == "완료":
+            filters.append("(s.review_status = '완료' OR s.doc_id = %s)")
+            params.append(retained_doc_id)
+        else:
+            filters.append("(s.article_completed = %s OR s.doc_id = %s)")
+            params.extend([completion_status == "완료", retained_doc_id])
     if search_text.strip():
         filters.append("(s.doc_id ILIKE %s OR s.sentence_id ILIKE %s)")
         params.extend([f"%{search_text.strip()}%"] * 2)
@@ -792,7 +754,7 @@ def review_list_ctes(
             filters.append(rule_match)
     query = f"""
         {filter_ctes}, {REVIEW_SCOPE_CTES}, eligible AS (
-            SELECT s.*, a.article_result, ra.final_result FROM review_sentences s
+            SELECT s.*, a.article_result, ra.final_result FROM {sentence_source} s
             LEFT JOIN rule_articles ra USING (press, doc_id)
             LEFT JOIN human_articles a ON a.press = s.press AND a.doc_id = s.doc_id
                                       AND s.review_method = 'LLM검수'
@@ -907,7 +869,8 @@ def fetch_rule_results(
             {press_counts}
         ), articles AS (
             SELECT s.data_version, s.press, s.doc_id, s.final_result,
-                   s.article_completed, MIN(s.sentence_id) AS sentence_id
+                   s.article_completed, BOOL_OR(s.review_status = '완료') AS has_completed,
+                   MIN(s.sentence_id) AS sentence_id
             FROM entity_docs s WHERE s.entity_matches
             GROUP BY s.data_version, s.press, s.doc_id, s.final_result, s.article_completed
         )
@@ -915,9 +878,10 @@ def fetch_rule_results(
         ORDER BY SUBSTRING(a.doc_id FROM '(?:^|[.])([0-9]+)$')::numeric NULLS LAST,
                  a.doc_id, a.data_version
     """
-    rows = load_review_rows(query, params, review_cache_version(selected_press, assignee))
+    rows = load_review_rows(query, params, (review_snapshot, review_cache_version(selected_press, assignee)))
     matching = [row for row in rows if row["doc_id"] is not None and (
         completion_status == "전체" or row["article_completed"] == (completion_status == "완료")
+        or (review_method == HUMAN_REVIEW_METHOD and completion_status == "완료" and row.get("has_completed"))
         or row["doc_id"] == retained_doc_id
     )]
     doc_ids = list(dict.fromkeys(row["doc_id"] for row in matching))
@@ -947,6 +911,7 @@ def fetch_review_details(
     query = f"""
         WITH {scope_ctes}
         SELECT s.*, h.original_form, h.modified_form, h.is_modified,
+               h.change_log -> -1 AS last_change,
                r.entity_id, r.entity_tagging, {rule_types} AS response_error_types,
                d.detected_entities, d.candidate_rule_ids, d.tagging_error_result, d.tagging_merge_result
                {"," + ", ".join(rule_columns) if rule_columns else ""}
@@ -958,7 +923,7 @@ def fetch_review_details(
           AND d.doc_id = s.doc_id AND d.sentence_id = s.sentence_id
         ORDER BY s.doc_id, s.data_version, s.sentence_id, r.entity_id
     """
-    return load_review_rows(query, params, review_cache_version(selected_press, doc_id=doc_id))
+    return load_review_rows(query, params, (review_snapshot, review_cache_version(selected_press, doc_id=doc_id)))
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -1081,8 +1046,10 @@ def fetch_article_sentences(
             n.doc_id AS doc_id,
             n.sentence_id AS sentence_id,
             n.form AS document_original_form,
-            COALESCE(h.original_form, n.form) AS original_form,
-            COALESCE(h.modified_form, n.form) AS modified_form,
+            CASE WHEN h.sentence_id IS NOT NULL THEN COALESCE(h.original_form, n.form)
+                 ELSE COALESCE(a.original_form, n.form) END AS original_form,
+            CASE WHEN h.sentence_id IS NOT NULL THEN COALESCE(h.modified_form, h.original_form, n.form)
+                 ELSE COALESCE(a.modified_form, a.original_form, n.form) END AS modified_form,
             COALESCE(
                 h.review_method,
                 a.review_method,
@@ -1096,8 +1063,10 @@ def fetch_article_sentences(
                       AND h0.assignee = target.assignee
                 )
             ) AS review_method,
-            COALESCE(h.review_status, a.review_status) AS review_status,
-            COALESCE(h.is_modified, a.is_modified, FALSE) AS is_modified,
+            CASE WHEN h.sentence_id IS NOT NULL THEN h.review_status ELSE a.review_status END AS review_status,
+            CASE WHEN h.sentence_id IS NOT NULL THEN h.is_modified
+                 WHEN a.sentence_id IS NOT NULL THEN a.is_modified ELSE FALSE END AS is_modified,
+            (CASE WHEN h.sentence_id IS NOT NULL THEN h.change_log ELSE a.change_log END) -> -1 AS last_change,
             CASE WHEN h.sentence_id IS NULL THEN 'add' ELSE 'human' END AS review_storage,
             CASE WHEN h.sentence_id IS NULL THEN 'N' ELSE 'Y' END AS review_target,
             s.sentence_result, s.rule_detected,
@@ -1136,7 +1105,7 @@ def fetch_article_sentences(
     return load_review_rows(
         query,
         (*filter_params, press, [data_version], doc_id, data_version, press, assignee, doc_id, selected_review_method),
-        review_cache_version(press, doc_id=doc_id),
+        (review_snapshot, review_cache_version(press, doc_id=doc_id)),
     )
 
 
@@ -1182,6 +1151,7 @@ def group_sentences(rows, selected_rules):
                 "review_storage": row.get("review_storage") or "human",
                 "review_target": row.get("review_target") or "Y",
                 "is_modified": row.get("is_modified", False),
+                "last_change": row.get("last_change") or {},
                 "tags": set(),
                 "matches": set(),
                 "matches_by_entity": {},
@@ -1440,6 +1410,7 @@ entity_filter_prefix = f"{filter_prefix}_entity"
 try:
     requested_press = st.query_params.get("press")
     press_versions = fetch_press_versions()
+    review_snapshot = fetch_review_snapshot()
 
 except Exception as exc:
     st.error(f"데이터 조회 실패: {exc}")
@@ -1817,14 +1788,7 @@ if selected_doc_key is not None:
     for sentence_key in grouped:
         docs.setdefault(sentence_key[:2], []).append(sentence_key)
     for sentence_key, item in grouped.items():
-        status_key = review_widget_key("review_status", sentence_key)
-        modified_key = review_widget_key("modified_form", sentence_key)
-        if status_key not in st.session_state:
-            st.session_state[status_key] = item.get("review_status") or "미완료"
-        value_key = review_value_key(sentence_key)
-        if value_key not in st.session_state:
-            st.session_state[value_key] = item.get("modified_form") or item.get("original_form") or ""
-        st.session_state[modified_key] = st.session_state[value_key]
+        restore_review_widgets(sentence_key, item)
 
     st.html(f"""
         <style>
@@ -2088,7 +2052,7 @@ def render_response_results(references, reference_key):
 def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decision_highlights):
     status_key = review_widget_key("review_status", sentence_key)
     modified_key = review_widget_key("modified_form", sentence_key)
-    status = st.session_state.get(status_key, item.get("review_status") or "상태 없음")
+    status = item.get("review_status") or "미완료"
     review_target = item.get("review_target") or "Y"
     # method_label = METHOD_DISPLAY_NAMES.get(item.get("review_method"), "참고 문장") if review_target == "Y" else "참고 문장"
     # if review_target == "Y" and item.get("review_method") == HUMAN_REVIEW_METHOD:
@@ -2188,18 +2152,7 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
     with edit_col:
         with st.container(border=True, height="content", key=edit_key):
             if status == "완료":
-                completion_label = (
-                    "재수정완료"
-                    if st.session_state.get(
-                        review_widget_key("revised", modified_key), False
-                    )
-                    else "수정완료"
-                    if is_modified_form(
-                        get_modified_form(sentence_key, item),
-                        item.get("original_form") or "",
-                    )
-                    else "이상없음"
-                )
+                completion_label = "수정완료" if item["is_modified"] else "이상없음"
                 st.success(
                     f"문장 {idx:02d}: {sentence_id} · {completion_label}"
                 )
@@ -2208,6 +2161,10 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
                     f"`문장 {idx:02d}: {sentence_id}` "
                     f"`검수상태: {status}`"
                 )
+                change = item["last_change"]
+                if change.get("보류사유") and (change.get("검수문") == item["modified_form"]
+                        or change.get("검수문") is None and item["modified_form"] == item["original_form"]):
+                    st.caption("미완료 사유 · " + " / ".join(change["보류사유"]))
             # if selected_entity and any(
             #     (tag[1].strip(), tag[2].strip()) == selected_entity
             #     for tag in TAGGED_ENTITY_PATTERN.finditer(item["original_form"])
@@ -2374,20 +2331,16 @@ else:
     else:
         display_grouped = grouped
         selected_sentence_keys = docs[selected_doc_key]
+        if selected_review_method == HUMAN_REVIEW_METHOD and completion_status != "전체":
+            selected_sentence_keys = [key for key in selected_sentence_keys
+                                      if (grouped[key]["review_status"] or "미완료") == completion_status]
 
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 표시할 문장의 수정 상태 복원
     #---------------------------------------------------------------------------------------------------------
     for sentence_key in selected_sentence_keys:
         item = display_grouped[sentence_key]
-        status_key = review_widget_key("review_status", sentence_key)
-        modified_key = review_widget_key("modified_form", sentence_key)
-        if status_key not in st.session_state:
-            st.session_state[status_key] = item.get("review_status") or "미완료"
-        value_key = review_value_key(sentence_key)
-        if value_key not in st.session_state:
-            st.session_state[value_key] = item.get("modified_form") or item.get("original_form") or ""
-        st.session_state[modified_key] = st.session_state[value_key]
+        restore_review_widgets(sentence_key, item)
 
     selected_doc_id = selected_doc_key[1]
 
@@ -2472,7 +2425,7 @@ else:
                                 (
                                     modified_form,
                                     review_status,
-                                    is_modified_form(modified_form, item.get("original_form")),
+                                    modified_form,
                                     review_status,
                                     item["data_version"],
                                     item["press"],

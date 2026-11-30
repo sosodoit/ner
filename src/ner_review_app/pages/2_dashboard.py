@@ -134,14 +134,15 @@ def render_review_statistics(data):
         refresh_col.button("", icon=":material/refresh:", help="검수 현황 재조회", type="tertiary", on_click=refresh_dashboard)
         st.caption("우측 새로고침 아이콘을 누르면 **최신 데이터로 다시 조회**합니다.")
         st.caption("집계 단위는 고유 기사 건수입니다.")
-        st.caption("**전체검수대상**은 `계엄기사·일괄처리·휴먼검수` 최종 오류 기사 수의 합계이며, 완료율 계산의 기준입니다.")
+        st.caption("**전체검수대상**은 계엄기사·일괄처리·휴먼검수 대상의 고유 기사 수입니다. 검수방식이 겹쳐도 한 번만 집계합니다.")
+        st.caption("**전체검수완료**는 해당 기사의 모든 검수 대상 문장이 완료된 경우입니다. 전체검수대상 + 샘플검수대상 = 원본기사입니다.")
         st.caption("문장에 개체 오류가 하나라도 있으면 오류로 판정합니다.")
 
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 탭 구성
     #---------------------------------------------------------------------------------------------------------
-    tab1, tab2, sample_tab, tab3 = st.tabs([
-        "언론사별 검수 현황", "언론사별 검수 방식", "샘플 검수 현황", "담당자 배정",
+    tab1, tab2, tab3 = st.tabs([
+        "언론사별 검수 현황", "언론사별 검수 방식", "담당자 배정",
     ])
     with tab1:
         #---------------------------------------------------------------------------------------------------------
@@ -174,12 +175,13 @@ def render_review_statistics(data):
                      column_config={"완료율": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")})
 
     with tab2:
+        st.caption("각 검수방식 안에서 고유 기사 수를 집계합니다. 방식 간 중복이 있어 각 행의 합은 전체검수대상과 다를 수 있습니다.")
         #---------------------------------------------------------------------------------------------------------
         # 본문 - 언론사별 검수 방식
         #---------------------------------------------------------------------------------------------------------
         for row in summary.itertuples(index=False):
             values = methods.loc[methods["press"] == row.press].set_index("review_method")
-            values = values.reindex(METHOD_ORDER, fill_value=0)[["assigned_count", "target_count", "completed_count"]]
+            values = values[["assigned_count", "target_count", "completed_count"]].reindex(METHOD_ORDER, fill_value=0)
             llm_target_count = int(values.loc["LLM검수", "assigned_count"])
             values["룰검출대상"] = values["assigned_count"]
             values.loc["LLM검수", "룰검출대상"] = row.rule_count
@@ -187,7 +189,7 @@ def render_review_statistics(data):
             values.loc["LLM검수", "LLM검수대상"] = llm_target_count
             target_ratio = row.target_count / row.original_count * 100 if row.original_count else 0
             
-            with st.expander(f"{row.press} · 원본 {row.original_count:,}기사 · 전체검수대상 {row.target_count:,}기사 ({target_ratio:.1f}%)"):
+            with st.expander(f"{row.press} · 원본 {row.original_count:,}기사 · 전체검수대상 {row.target_count:,}기사 · 전체검수비율: {target_ratio:.1f}%"):
                 values["미완료 기사"] = values["target_count"] - values["completed_count"]
                 values["완료율"] = values["completed_count"].div(values["target_count"].replace(0, float("nan"))).fillna(0).mul(100)
                 values.index = values.index.map(METHOD_DISPLAY_NAMES).rename("검수방식")
@@ -207,35 +209,39 @@ def render_review_statistics(data):
                     "완료율": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")
                 })
 
-    with sample_tab:
-        #---------------------------------------------------------------------------------------------------------
-        # 본문 - 언론사별 샘플 검수 및 후처리 현황
-        #---------------------------------------------------------------------------------------------------------
-        st.caption("**정상건**은 원본기사 중 전체검수대상이 아닌 기사입니다. 검수방식이 겹쳐도 기사는 한 번만 집계합니다.")
-        st.caption("**찐정상건**은 정상건에서 후처리완료건을 뺀 나머지입니다.")
-        sample_labels = {
-            "original_count": "원본기사", "normal_count": "정상건",
-            "postprocessed_count": "후처리완료건", "true_normal_count": "찐정상건",
-        }
-        sample_summary = data["sample_summary"]
-        sample_totals = sample_summary[list(sample_labels)].sum().to_dict()
-        sample_display = pd.concat([
-            pd.DataFrame([{"press": "전체합계", **sample_totals}]), sample_summary,
-        ], ignore_index=True)
-        sample_display = sample_display[["press", *sample_labels]].rename(
-            columns={"press": "언론사", **sample_labels},
-        )
-        styled_sample = sample_display.style.set_properties(
-            subset=(sample_display.index[sample_display["언론사"] == "전체합계"], slice(None)),
-            **{"background-color": header_background, "font-weight": "bold"},
-        ).set_properties(
-            subset=["후처리완료건"], **{"color": "#15803d"},
-        ).set_properties(
-            subset=["찐정상건"], **{"color": "#2563eb"},
-        )
-        st.dataframe(
-            styled_sample, width="stretch", hide_index=True, height=(len(sample_display) + 1) * 35 + 3,
-        )
+    # with sample_tab:
+    #     #---------------------------------------------------------------------------------------------------------
+    #     # 본문 - 언론사별 샘플 검수 및 후처리 현황
+    #     #---------------------------------------------------------------------------------------------------------
+    #     st.caption("**샘플검수대상**은 원본기사 중 전체검수대상에 속하지 않는 고유 기사입니다.")
+    #     st.caption("샘플검수대상 = 후처리완료 + 후처리미완료 + 후처리결과 미등록입니다.")
+    #     st.caption("완료·미완료는 기사에 저장된 문장별 최신 결과로 판단합니다. 저장된 문장이 모두 완료여야 후처리완료입니다.")
+    #     # st.caption("**후처리대상없음**은 저장된 결과가 없는 기사입니다. 정제 실행 여부나 수정 필요 여부를 이 기록만으로 확정할 수 없습니다.")
+    #     sample_labels = {
+    #         "original_count": "원본기사", "target_count": "전체검수대상", "sample_count": "샘플검수대상",
+    #         "postprocessed_count": "후처리완료", "postprocess_incomplete_count": "후처리미완료",
+    #         "unregistered_result_count": "후처리대상없음",
+    #     }
+    #     sample_summary = data["sample_summary"]
+    #     sample_totals = sample_summary[list(sample_labels)].sum().to_dict()
+    #     sample_display = pd.concat([
+    #         pd.DataFrame([{"press": "전체합계", **sample_totals}]), sample_summary,
+    #     ], ignore_index=True)
+    #     sample_display = sample_display[["press", *sample_labels]].rename(
+    #         columns={"press": "언론사", **sample_labels},
+    #     )
+    #     styled_sample = sample_display.style.set_properties(
+    #         subset=(sample_display.index[sample_display["언론사"] == "전체합계"], slice(None)),
+    #         **{"background-color": header_background, "font-weight": "bold"},
+    #     ).set_properties(
+    #         subset=["후처리완료"], **{"color": "#15803d"},
+    #     ).set_properties(
+    #         subset=["후처리미완료"], **{"color": "#c2410c"},
+    #     )
+    #     st.dataframe(
+    #         styled_sample, width="stretch", hide_index=True, height=(len(sample_display) + 1) * 35 + 3,
+    #         alt="원본 기사와 고유 검수대상, 샘플대상의 후처리 상태",
+    #     )
 
     with tab3:
         st.session_state.pop("assignment_count_filter", None)

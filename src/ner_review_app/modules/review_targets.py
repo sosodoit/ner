@@ -31,7 +31,12 @@ REVIEW_SCOPE_CTES = """
     ), review_sentences AS (
         SELECT h.data_version, h.press, h.doc_id, h.sentence_id, h.review_method,
                h.review_status, h.assignee, v.sentence_result, r.doc_id IS NOT NULL AS rule_detected,
-               h.review_method = 'LLM검수' AND v.sentence_result = 'error' AS human_error
+               h.review_method = 'LLM검수' AND v.sentence_result = 'error' AS human_error,
+               h.review_method = 'LLM검수' AND h.review_status = '완료'
+                   AND h.change_log @> '[{"작업":"언론사 자동정제","이후상태":"완료"}]'::jsonb AS auto_completed,
+               h.review_method = 'LLM검수' AND h.review_status = '미완료'
+                   AND h.change_log -> -1 ->> '작업' = '언론사 자동정제'
+                   AND h.change_log -> -1 -> '보류사유' -> 0 IS NOT NULL AS needs_human_review
         FROM public.ner_human_review h
         LEFT JOIN entity_verdicts v USING (data_version, doc_id, sentence_id, press)
         LEFT JOIN rule_keys r USING (data_version, doc_id, sentence_id)
@@ -51,5 +56,26 @@ REVIEW_SCOPE_CTES = """
         FROM review_sentences
         GROUP BY press, doc_id
         HAVING BOOL_OR(rule_detected)
+    ), human_review_sentences AS (
+        SELECT s.* FROM review_sentences s
+        LEFT JOIN rule_articles r USING (press, doc_id)
+        WHERE (r.final_result = 'error' AND s.human_error)
+           OR (r.final_result = 'normal' AND s.rule_detected)
+           OR s.auto_completed
+           OR s.needs_human_review
+    )
+"""
+
+# 전체 현황과 샘플 현황의 공통 경계. 검수방식이 겹쳐도 기사는 한 번만 집계한다.
+REVIEW_TARGET_CTES = REVIEW_SCOPE_CTES + """,
+    target_sentences AS (
+        SELECT s.* FROM review_sentences s
+        LEFT JOIN rule_articles r USING (press, doc_id)
+        WHERE s.review_method <> 'LLM검수'
+           OR (r.final_result = 'error' AND s.human_error)
+    ), target_articles AS (
+        SELECT press, doc_id,
+               BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
+        FROM target_sentences GROUP BY press, doc_id
     )
 """

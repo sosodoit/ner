@@ -6,7 +6,7 @@
 import pandas as pd
 import streamlit as st
 from src.config.postgredb import get_postgre_connect
-from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, REVIEW_SCOPE_CTES
+from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, REVIEW_SCOPE_CTES, REVIEW_TARGET_CTES
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -42,7 +42,7 @@ def load_review_data():
     method_query = f"""
         WITH {REVIEW_SCOPE_CTES}, method_articles AS (
             SELECT s.press, s.doc_id, s.review_method,
-                   BOOL_AND(s.review_status = '완료') FILTER (
+                   BOOL_AND(s.review_status IS NOT DISTINCT FROM '완료') FILTER (
                        WHERE s.review_method <> 'LLM검수' OR (r.final_result = 'error' AND s.human_error)
                    ) AS completed,
                    COUNT(*) FILTER (WHERE r.final_result = 'error' AND s.human_error) AS error_sentences
@@ -111,33 +111,33 @@ def load_review_data():
     # 집계 쿼리 - 전체검수대상 밖 원본 기사의 후처리 현황
     #---------------------------------------------------------------------------------------------------------
     sample_query = f"""
-        WITH {REVIEW_SCOPE_CTES}, original_articles AS (
+        WITH {REVIEW_TARGET_CTES}, original_articles AS (
             SELECT DISTINCT publisher AS press, doc_id FROM public.ner_documents
-        ), target_articles AS (
-            SELECT DISTINCT s.press, s.doc_id
-            FROM review_sentences s
-            LEFT JOIN rule_articles r USING (press, doc_id)
-            WHERE s.review_method <> 'LLM검수'
-               OR (r.final_result = 'error' AND s.human_error)
+        ), latest_added_sentences AS (
+            SELECT DISTINCT ON (a.press, a.doc_id, a.sentence_id)
+                   a.press, a.doc_id, a.sentence_id, a.review_status
+            FROM public.ner_human_review_add a
+            ORDER BY a.press, a.doc_id, a.sentence_id,
+                     a.updated_at DESC NULLS LAST, a.data_version DESC
         ), postprocessed_articles AS (
             SELECT a.press, a.doc_id,
                    BOOL_AND(a.review_status IS NOT DISTINCT FROM '완료') AS completed
-            FROM public.ner_human_review_add a
-            -- 버전·언론사·검수방식과 무관하게 기존 검수 기사 ID가 있으면 제외한다.
-            WHERE NOT EXISTS (
-                SELECT 1 FROM public.ner_human_review h WHERE h.doc_id = a.doc_id
-            )
+            FROM latest_added_sentences a
             GROUP BY a.press, a.doc_id
         )
         SELECT o.press, COUNT(*) AS original_count,
                COUNT(t.doc_id) AS target_count,
-               COUNT(*) FILTER (WHERE t.doc_id IS NULL) AS normal_count,
+               COUNT(*) FILTER (WHERE t.completed) AS completed_count,
+               COUNT(*) FILTER (WHERE t.doc_id IS NULL) AS sample_count,
                COUNT(*) FILTER (
                    WHERE t.doc_id IS NULL AND a.completed
                ) AS postprocessed_count,
                COUNT(*) FILTER (
-                   WHERE t.doc_id IS NULL AND NOT COALESCE(a.completed, FALSE)
-               ) AS true_normal_count
+                   WHERE t.doc_id IS NULL AND a.doc_id IS NOT NULL AND NOT a.completed
+               ) AS postprocess_incomplete_count,
+               COUNT(*) FILTER (
+                   WHERE t.doc_id IS NULL AND a.doc_id IS NULL
+               ) AS unregistered_result_count
         FROM original_articles o
         LEFT JOIN target_articles t USING (press, doc_id)
         LEFT JOIN postprocessed_articles a USING (press, doc_id)
@@ -155,6 +155,16 @@ def load_review_data():
             assignments = _fetch_dataframe(cursor, assignment_query)
             sample_summary = _fetch_dataframe(cursor, sample_query, (None, None, None))
 
+    # 고유 검수대상과 샘플대상이 원본 전체를 빠짐없이 분할하는지 확인한다.
+    if not (
+        (sample_summary["original_count"] == sample_summary["target_count"] + sample_summary["sample_count"])
+        & (sample_summary["sample_count"] == sample_summary[[
+            "postprocessed_count", "postprocess_incomplete_count", "unregistered_result_count",
+        ]].sum(axis=1))
+        & (sample_summary["completed_count"] <= sample_summary["target_count"])
+    ).all():
+        raise ValueError("고유 검수대상·샘플대상과 후처리 상태의 합계가 원본 기사 수와 다릅니다.")
+
     #---------------------------------------------------------------------------------------------------------
     # 집계 확인 - 원천 판정과 현황 집계의 일치 여부
     #---------------------------------------------------------------------------------------------------------
@@ -170,13 +180,12 @@ def load_review_data():
     #---------------------------------------------------------------------------------------------------------
     # 집계 구성 - 언론사별 원본 및 검수 진행 현황
     #---------------------------------------------------------------------------------------------------------
-    summary = load_original_counts().set_index("press")
+    # 원본·대상·완료를 같은 DB 스냅샷의 기사별 결과에서 가져온다.
+    summary = sample_summary.set_index("press")[["original_count", "target_count", "completed_count"]]
     summary = summary.join(rules, how="outer")
     for method, column in (("일괄처리", "batch_count"), ("휴먼검수", "martial_count")):
         counts = methods.loc[methods["review_method"] == method].set_index("press")["assigned_count"]
         summary[column] = counts
-    progress = methods.groupby("press")[["target_count", "completed_count"]].sum()
-    summary = summary.join(progress)
     summary = summary.fillna(0).astype("int64")
     summary["incomplete_count"] = summary["target_count"] - summary["completed_count"]
     return {
