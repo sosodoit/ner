@@ -8,6 +8,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from src.ner_review_app.modules.reviewer_auth import get_authenticated_reviewer, SAMPLE_REVIEWER
+
 st.set_page_config(
     page_title="NER 검수",
     page_icon="📖",
@@ -98,13 +100,10 @@ pages = [
         "pages/4_batch_review.py",
         title="일괄처리",
         icon="3️⃣",
-    ),
-    st.Page(
-        "pages/5_unassigned_articles.py",
-        title="샘플검수",
-        icon="4️⃣",
     )
 ]
+if get_authenticated_reviewer() == SAMPLE_REVIEWER:
+    pages.append(st.Page("pages/5_unassigned_articles.py", title="샘플검수", icon="4️⃣"))
 
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 담당자 로그아웃 및 인증 정보 해제

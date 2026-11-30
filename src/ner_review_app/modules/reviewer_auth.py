@@ -7,12 +7,18 @@
 import os
 import hmac
 import hashlib
+from pathlib import Path
 import streamlit as st
+from dotenv import load_dotenv
+
+
+load_dotenv(Path(__file__).resolve().parents[3] / '.env')
 
 
 REVIEWER_CREDENTIAL_ENV_PREFIX = "NER_REVIEWER_"
 REVIEWER_QUERY_PARAM = "reviewer"
 REVIEWER_TOKEN_QUERY_PARAM = "reviewer_token"
+SAMPLE_REVIEWER = "김소희"
 
 
 def get_reviewer_credentials():
@@ -25,7 +31,8 @@ def get_reviewer_credentials():
     return credentials
 
 
-def authenticate_reviewer():
+def get_authenticated_reviewer():
+    """로그인 화면을 표시하지 않고 기존 세션 또는 서명된 URL의 담당자 확인."""
     credentials = get_reviewer_credentials()
     authenticated_assignee = st.session_state.get("authenticated_assignee")
     if authenticated_assignee in credentials:
@@ -42,6 +49,14 @@ def authenticate_reviewer():
         if hmac.compare_digest(query_token, expected_token):
             st.session_state.authenticated_assignee = query_assignee
             return query_assignee
+    return None
+
+
+def authenticate_reviewer():
+    authenticated_assignee = get_authenticated_reviewer()
+    if authenticated_assignee:
+        return authenticated_assignee
+    credentials = get_reviewer_credentials()
 
     st.info("NER 검수 담당자 인증")
     if not credentials:

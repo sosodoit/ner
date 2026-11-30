@@ -23,7 +23,7 @@ from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_en
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules._article_list_state import get_article_list_state, remember_article_filters, render_article_selector
-from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
+from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer, SAMPLE_REVIEWER
 from src.ner_review_app.modules.additional_reviews import (
     load_added_review_scopes, load_added_review_articles, load_added_review_sentences, save_added_review,
 )
@@ -310,6 +310,11 @@ def reload_additional_sentence(row, widget_key):
 #---------------------------------------------------------------------------------------------------------
 # 상단 - 조회 안내 및 기사 목록 상태 초기화
 #---------------------------------------------------------------------------------------------------------
+reviewer = authenticate_reviewer()
+if reviewer != SAMPLE_REVIEWER:
+    st.error("샘플검수는 김소희 작업자만 이용할 수 있습니다.")
+    st.stop()
+
 original_tab, additional_tab = st.tabs(["원본 조회", "추가검수"], key="sample_tab", on_change="rerun")
 
 if original_tab.open:
@@ -459,7 +464,6 @@ if original_tab.open:
 #---------------------------------------------------------------------------------------------------------
 if additional_tab.open:
     with additional_tab:
-        reviewer = authenticate_reviewer()
         added_state = get_article_list_state(("additional", reviewer))
         with st.container(border=True):
             st.markdown("**추가검수**")
