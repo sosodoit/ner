@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 
 import pandas as pd
+from .tagged_text import spans
 
 def sentence_data(input_data):
     with open(input_data, "r", encoding="utf-8") as f:
@@ -26,12 +27,17 @@ def sentence_data(input_data):
     output_data = pd.DataFrame(rows)
     return output_data
 
-def entity_data(input_data):
+def entity_data(input_data, *, complete_titles=False):
     pattern = r"<[^<>:]+:\s*(?:PS|LC|OG|AF|EV|DT)>"
     output_data = input_data.copy()
 
     # <개체명: 태그> 추출
-    output_data["entity_tagging"] = output_data["form"].str.findall(pattern)
+    if complete_titles:
+        output_data["entity_tagging"] = output_data["form"].map(
+            lambda form: [form[a:b] for a, b, *_ in spans(form)]
+        )
+    else:
+        output_data["entity_tagging"] = output_data["form"].str.findall(pattern)
     output_data = output_data.explode("entity_tagging", ignore_index=True)
     has_entity = output_data["entity_tagging"].notna()
 
@@ -40,10 +46,11 @@ def entity_data(input_data):
     output_data.loc[has_entity, "entity_id"] = (output_data.loc[has_entity, "sentence_id"] + ".E" + output_data.loc[has_entity].groupby("sentence_id").cumcount().add(1).astype(str))
 
     # 개체명 추출
-    output_data["entity_name"] = output_data["entity_tagging"].str.extract(r"<(.*?):")
+    name_pattern = r"(?s)^<(.*):\s*(?:PS|LC|OG|AF|EV|DT)\s*>$" if complete_titles else r"<(.*?):"
+    output_data["entity_name"] = output_data["entity_tagging"].astype("string").str.extract(name_pattern)
 
     # 태그 추출
-    output_data["entity_type"] = output_data["entity_tagging"].str.extract(r":\s*(PS|LC|OG|AF|EV|DT)>")
+    output_data["entity_type"] = output_data["entity_tagging"].astype("string").str.extract(r":\s*(PS|LC|OG|AF|EV|DT)\s*>$")
 
     # 개체명 내부의 모든 공백 제거
     output_data["entity_name_no_space"] = output_data["entity_name"].str.replace(r"\s+", "", regex=True)
