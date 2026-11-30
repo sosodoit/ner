@@ -51,6 +51,15 @@ def plain(form):
     return "".join(pieces) + form[end:]
 
 
+def normalize_review_tags(form):
+    """개체 경계·일반 태그·본문을 유지하고 REVIEW_ 접두어만 제거한다."""
+    for left, right, *_, raw in reversed(spans(form)):
+        if raw.startswith("REVIEW_"):
+            index = form.rindex(raw, left, right)
+            form = form[:index] + form[index + len("REVIEW_"):]
+    return form
+
+
 def roster(sid, form):
     return [{"entity_id": f"{sid}.E{i}", "target_span": form[a:b],
              "target_type": t.removeprefix("REVIEW_"), "start": lo, "end": hi}

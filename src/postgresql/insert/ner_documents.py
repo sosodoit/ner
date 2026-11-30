@@ -15,6 +15,7 @@ import pickle
 from pathlib import Path
 from psycopg.types.json import Jsonb
 from src.config import get_postgre_connect
+from src.data_processing.prepare.tagged_text import normalize_review_tags
 
 BASE_DIR = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = BASE_DIR / "src/postgresql/schema/ner_documents.sql"
@@ -50,6 +51,11 @@ def make_document_rows(input_path, data_version=None):
 
         for paragraph_order, paragraph in enumerate(document["paragraph"], start=1):
             for sentence_order, sentence in enumerate(paragraph["sentence"], start=1):
+                # DB 원문은 적재 시점에 REVIEW_ 표기를 제거한 값으로 확정한다.
+                # 태그 자체와 기사 본문은 보존하며 JSON·PKL 입력에 같은 기준을 적용한다.
+                form = sentence["form"]
+                if "REVIEW_" in form:
+                    form = normalize_review_tags(form)
                 rows.append(
                     (
                         data_version,
@@ -64,7 +70,7 @@ def make_document_rows(input_path, data_version=None):
                         document_metadata.get("date"),
                         document_metadata.get("topic"),
                         document_metadata.get("original_topic"),
-                        sentence["form"],
+                        form,
                         paragraph_order,
                         sentence_order,
                     )

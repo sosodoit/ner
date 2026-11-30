@@ -170,7 +170,7 @@
       "expected_span": "<K리그1: OG>"
     }
   ],
-  "confirmed_cases_note": "네 언론사의 확인 사례를 짧게 재구성한 회귀 입력이다. response는 검증용 응답이며 source_sentence_id는 t4 원문 위치다. expected_spans는 입력 개체 순서의 저장 수정안이고, expected_manual_ids는 매칭 실패로 검수가 필요한 개체다.",
+  "confirmed_cases_note": "네 언론사의 확인 사례를 짧게 재구성한 회귀 입력이다. response는 검증용 응답이며 source_sentence_id는 t4 원문 위치다. expected_spans는 입력 개체 순서의 저장 수정안이고, expected_manual_ids는 매칭 실패로 검수가 필요한 개체다. t7 추가 사례는 t6의 실제 입력 문장·ID와 승인된 표기의 검증용 응답을 사용한다.",
   "confirmed_cases": [
     {
       "source_sentence_id": "NPRW2600000001.46681.5.1",
@@ -1192,6 +1192,621 @@
       "expected_spans": [
         null,
         null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NWRW2600000004.13223.7.1",
+        "text": "추모사로 시작한 <이날: DT> 행사에서 <이근배: PS> 시인은 <이: PS> 전 장관을 기리는 시를 낭독했다.",
+        "entities": [
+          {
+            "entity_id": "NWRW2600000004.13223.7.1.E1",
+            "target_span": "<이날: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NWRW2600000004.13223.7.1.E2",
+            "target_span": "<이근배: PS>",
+            "target_type": "PS"
+          },
+          {
+            "entity_id": "NWRW2600000004.13223.7.1.E3",
+            "target_span": "<이: PS>",
+            "target_type": "PS"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.1522.5.1",
+        "text": "<7일: DT> <경찰청: OG> 홈페이지에는 <전날: DT>부터 사람들이 몰리며 <윤: PS> 대통령 체포 관련 게시글이 급증하고 있다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.1522.5.1.E1",
+            "target_span": "<7일: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.1522.5.1.E2",
+            "target_span": "<경찰청: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NIRW2600000001.1522.5.1.E3",
+            "target_span": "<전날: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.1522.5.1.E4",
+            "target_span": "<윤: PS>",
+            "target_type": "PS"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NIRW2600000001.1522.5.1",
+            "entity_id": "NIRW2600000001.1522.5.1.E3",
+            "target_span": "<전날: DT>부터",
+            "corrected_span": "<전날부터: DT>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_expansion",
+            "reason": "dt 5: 시작 표지 ‘부터’ 포함",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        null,
+        null,
+        "<전날부터: DT>",
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.11502.8.1",
+        "text": "<LG에너지솔루션: OG>은 <올해: DT> <상반기: DT> 중으로 가동 준비를 마치고, <하반기: DT>부터 양산을 본격화할 계획이다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.11502.8.1.E1",
+            "target_span": "<LG에너지솔루션: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NIRW2600000001.11502.8.1.E2",
+            "target_span": "<올해: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.11502.8.1.E3",
+            "target_span": "<상반기: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.11502.8.1.E4",
+            "target_span": "<하반기: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NIRW2600000001.11502.8.1",
+            "entity_id": "NIRW2600000001.11502.8.1.E2",
+            "target_span": "<올해: DT> <상반기: DT> 중",
+            "corrected_span": "<올해 상반기 중: DT>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_tagging_merge",
+            "reason": "dt 3·5: 연도와 반기가 한 기간이며 ‘중’ 포함",
+            "review_needed": false
+          },
+          {
+            "sentence_id": "NIRW2600000001.11502.8.1",
+            "entity_id": "NIRW2600000001.11502.8.1.E3",
+            "target_span": "<올해: DT> <상반기: DT> 중",
+            "corrected_span": "<올해 상반기 중: DT>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_tagging_merge",
+            "reason": "dt 3·5: 연도와 반기가 한 기간이며 ‘중’ 포함",
+            "review_needed": false
+          },
+          {
+            "sentence_id": "NIRW2600000001.11502.8.1",
+            "entity_id": "NIRW2600000001.11502.8.1.E4",
+            "target_span": "<하반기: DT>부터",
+            "corrected_span": "<하반기부터: DT>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_expansion",
+            "reason": "dt 5: 양산 시작 표지 포함",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        null,
+        "<올해 상반기 중: DT>",
+        "<올해 상반기 중: DT>",
+        "<하반기부터: DT>"
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NWRW2600000004.13524.6.1",
+        "text": "디펜딩 챔피언 <울산 HD: OG>는 <3월 1일: DT> <울산 문수축구경기장: AF>에서 <전북 현대: OG>를 맞아 <K리그1: EV> 3라운드 홈경기를 갖는다.",
+        "entities": [
+          {
+            "entity_id": "NWRW2600000004.13524.6.1.E1",
+            "target_span": "<울산 HD: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NWRW2600000004.13524.6.1.E2",
+            "target_span": "<3월 1일: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NWRW2600000004.13524.6.1.E3",
+            "target_span": "<울산 문수축구경기장: AF>",
+            "target_type": "AF"
+          },
+          {
+            "entity_id": "NWRW2600000004.13524.6.1.E4",
+            "target_span": "<전북 현대: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NWRW2600000004.13524.6.1.E5",
+            "target_span": "<K리그1: EV>",
+            "target_type": "EV"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NWRW2600000004.13524.6.1",
+            "entity_id": "NWRW2600000004.13524.6.1.E5",
+            "target_span": "<K리그1: EV> 3라운드",
+            "corrected_span": "<K리그1 3라운드: EV>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_expansion",
+            "reason": "ev 5.3: 상대와 날짜로 특정된 경기 단계 포함",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        null,
+        null,
+        null,
+        null,
+        "<K리그1 3라운드: EV>"
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NWRW2600000004.38905.7.2",
+        "text": "<김선호: PS> <국방부: OG> 장관 직무대행은 <6·3 대선: EV> 등 국내 정치 일정 때문에 불참하기로 했다.",
+        "entities": [
+          {
+            "entity_id": "NWRW2600000004.38905.7.2.E1",
+            "target_span": "<김선호: PS>",
+            "target_type": "PS"
+          },
+          {
+            "entity_id": "NWRW2600000004.38905.7.2.E2",
+            "target_span": "<국방부: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NWRW2600000004.38905.7.2.E3",
+            "target_span": "<6·3 대선: EV>",
+            "target_type": "EV"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.5550.2.1",
+        "text": "<정장선: PS> <경기: LC> <평택시: OG>장이 <21일: DT> 신년 기자회견에서 “<올해: DT>부터 AI 산업을 본격 육성하겠다”고 밝혔다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.5550.2.1.E1",
+            "target_span": "<정장선: PS>",
+            "target_type": "PS"
+          },
+          {
+            "entity_id": "NIRW2600000001.5550.2.1.E2",
+            "target_span": "<경기: LC>",
+            "target_type": "LC"
+          },
+          {
+            "entity_id": "NIRW2600000001.5550.2.1.E3",
+            "target_span": "<평택시: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NIRW2600000001.5550.2.1.E4",
+            "target_span": "<21일: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.5550.2.1.E5",
+            "target_span": "<올해: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NIRW2600000001.5550.2.1",
+            "entity_id": "NIRW2600000001.5550.2.1.E3",
+            "target_span": "<평택시: OG>",
+            "corrected_span": "평택시",
+            "error_lv1": "tagging_wrong",
+            "error_lv2": null,
+            "reason": "all 4.3: 평택시장 직위 내부의 행정구역명",
+            "review_needed": false
+          },
+          {
+            "sentence_id": "NIRW2600000001.5550.2.1",
+            "entity_id": "NIRW2600000001.5550.2.1.E5",
+            "target_span": "<올해: DT>부터",
+            "corrected_span": "<올해부터: DT>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_expansion",
+            "reason": "dt 5: 시작 표지 포함",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        null,
+        null,
+        "평택시",
+        null,
+        "<올해부터: DT>"
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.1737.8.1",
+        "text": "그럼에도 <토트넘: OG>은 <7일: DT> <손흥민: PS>과 계약 <1년: DT> 연장 옵션을 발동했다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.1737.8.1.E1",
+            "target_span": "<토트넘: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NIRW2600000001.1737.8.1.E2",
+            "target_span": "<7일: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.1737.8.1.E3",
+            "target_span": "<손흥민: PS>",
+            "target_type": "PS"
+          },
+          {
+            "entity_id": "NIRW2600000001.1737.8.1.E4",
+            "target_span": "<1년: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.13952.3.2",
+        "text": "이로써 <김해시: OG>는 <2021년부터 2024년까지: DT> <4년: DT> 연속 우수기관 선정의 영예를 얻었다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.13952.3.2.E1",
+            "target_span": "<김해시: OG>",
+            "target_type": "OG"
+          },
+          {
+            "entity_id": "NIRW2600000001.13952.3.2.E2",
+            "target_span": "<2021년부터 2024년까지: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.13952.3.2.E3",
+            "target_span": "<4년: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.50191.8.1",
+        "text": "앞서 <지난 17일: DT> <하루: DT> 강우량 134mm, 특히 오후 1시부터 2시까지 48.5mm의 비가 퍼부은 <대구: LC> <북구: LC> <노곡동: LC>은 사업장, 주택, <자동차: AF> 등 총 66건의 피해가 발생했다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E1",
+            "target_span": "<지난 17일: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E2",
+            "target_span": "<하루: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E3",
+            "target_span": "<대구: LC>",
+            "target_type": "LC"
+          },
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E4",
+            "target_span": "<북구: LC>",
+            "target_type": "LC"
+          },
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E5",
+            "target_span": "<노곡동: LC>",
+            "target_type": "LC"
+          },
+          {
+            "entity_id": "NIRW2600000001.50191.8.1.E6",
+            "target_span": "<자동차: AF>",
+            "target_type": "AF"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null,
+        null,
+        null,
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NIRW2600000001.83829.6.1",
+        "text": "소방 당국은 주로 아파트 내부 계단에서 생존자들을 구조했으며, 화재 발생 만 <24시간: DT>이 훌쩍 지난 <전날: DT> 저녁에 1명의 생존자를 16층 계단에서 추가로 구조했다고 발표했다.",
+        "entities": [
+          {
+            "entity_id": "NIRW2600000001.83829.6.1.E1",
+            "target_span": "<24시간: DT>",
+            "target_type": "DT"
+          },
+          {
+            "entity_id": "NIRW2600000001.83829.6.1.E2",
+            "target_span": "<전날: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NIRW2600000001.83829.6.1",
+            "entity_id": "NIRW2600000001.83829.6.1.E1",
+            "target_span": "<24시간: DT>",
+            "corrected_span": "24시간",
+            "error_lv1": "tagging_wrong",
+            "error_lv2": null,
+            "reason": "dt 6: 시간 단위 길이",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        "24시간",
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.121694.4.4",
+        "text": "<하루: DT> 6회(상·하행선 각 3회) 신규 운행한다.",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.121694.4.4.E3",
+            "target_span": "<하루: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NPRW2600000005.1045.5.1",
+        "text": "<미국: LC> 라스베이거스에서 열리는",
+        "entities": [
+          {
+            "entity_id": "NPRW2600000005.1045.5.1.E5",
+            "target_span": "<미국: LC>",
+            "target_type": "LC"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.119247.12.1",
+        "text": "<미국: LC>은 신의를 갖고 이를 검토한다",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.119247.12.1.E2",
+            "target_span": "<미국: LC>",
+            "target_type": "LC"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NZRW2600000002.119247.12.1",
+            "entity_id": "NZRW2600000002.119247.12.1.E2",
+            "target_span": "<미국: LC>",
+            "corrected_span": "<미국: OG>",
+            "error_lv1": "tagging_error",
+            "error_lv2": null,
+            "reason": "합의 이행 주체",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        "<미국: OG>"
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.26783.5.1",
+        "text": "<K리그1: EV> 6라운드 홈 경기에서",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.26783.5.1.E4",
+            "target_span": "<K리그1: EV>",
+            "target_type": "EV"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NZRW2600000002.26783.5.1",
+            "entity_id": "NZRW2600000002.26783.5.1.E4",
+            "target_span": "<K리그1: EV> 6라운드",
+            "corrected_span": "<K리그1 6라운드: EV>",
+            "error_lv1": "span_error",
+            "error_lv2": "span_expansion",
+            "reason": "특정 경기의 단일 ID 확장",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        "<K리그1 6라운드: EV>"
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.46355.8.1",
+        "text": "<K리그2: OG> 가입 신청을 마무리할 계획이다.",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.46355.8.1.E3",
+            "target_span": "<K리그2: OG>",
+            "target_type": "OG"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.120152.4.1",
+        "text": "24일 시설을 찾아 관계자들과 따뜻한 <연말: DT>을 함께할 예정이라고 밝혔다.",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.120152.4.1.E6",
+            "target_span": "<연말: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": []
+      },
+      "expected_spans": [
+        null
+      ]
+    },
+    {
+      "sentence": {
+        "sentence_id": "NZRW2600000002.3141.6.2",
+        "text": "또한 <연말: DT>정산 소득공제 혜택이 있어 소비자들이 꾸준히 이용하는 지역화폐다.",
+        "entities": [
+          {
+            "entity_id": "NZRW2600000002.3141.6.2.E1",
+            "target_span": "<연말: DT>",
+            "target_type": "DT"
+          }
+        ]
+      },
+      "response": {
+        "reviews": [
+          {
+            "sentence_id": "NZRW2600000002.3141.6.2",
+            "entity_id": "NZRW2600000002.3141.6.2.E1",
+            "target_span": "<연말: DT>",
+            "corrected_span": "연말",
+            "error_lv1": "tagging_wrong",
+            "error_lv2": null,
+            "reason": "정산 절차 명칭 내부",
+            "review_needed": false
+          }
+        ]
+      },
+      "expected_spans": [
+        "연말"
       ]
     }
   ]

@@ -207,8 +207,11 @@ def initialize_run(db, mode, inputs, paths, press, doc_ids, output, reports, exp
                         raise ValueError(f"이미 평가된 입력 {sid}. 평가 전 원본과 별도 reports 필요")
                 original, current = form, form
                 if reviewing:
-                    original, current = selected[sid]["original"], selected[sid]["starting"]
-                    if selected[sid]["source"] != form:
+                    current = selected[sid]["starting"]
+                    # 이 original은 룰의 REVIEW_ 위치를 확인할 JSON 표기다.
+                    # DB original_form은 별도의 review_input.source에서만 가져온다.
+                    if selected[sid]["source"] != form and selected[sid]["source"] != normalize(form):
+                        original = selected[sid]["original"]
                         db.execute("INSERT OR IGNORE INTO history_drift VALUES (?)", (doc["id"],))
                 db.execute("INSERT INTO sentence(doc,sid,original,form) VALUES (?,?,?,?)",
                            (doc["id"],sid,original,current))

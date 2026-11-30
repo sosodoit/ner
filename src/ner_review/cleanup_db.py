@@ -8,6 +8,7 @@ from pathlib import Path
 from src.config import get_postgre_connect
 from src.ner_review.cleanup import packed, start_run
 from src.ner_review.cleanup_rules import REQUIRED_REVIEW_RULES
+from src.data_processing.prepare.tagged_text import normalize_review_tags
 
 
 # 대상 선정 — 원문 버전과 언론사별 검수 버전은 서로 다른 값이다.
@@ -49,7 +50,7 @@ def review_rows(review_case, source_version, versions, batch_size):
                     = (%s,n.publisher,n.doc_id,n.sentence_id))
     """ if outside else """
         SELECT h.sentence_id,h.data_version,h.press,h.doc_id,n.form,
-               coalesce(h.original_form,n.form),
+               n.form,
                coalesce(h.modified_form,h.original_form,n.form),h.xmin::text
         FROM public.ner_human_review h
         JOIN public.ner_documents n ON (n.doc_id,n.sentence_id)=(h.doc_id,h.sentence_id)
@@ -64,7 +65,10 @@ def review_rows(review_case, source_version, versions, batch_size):
             with connection.cursor(name="cleanup_scope") as cursor:
                 cursor.itersize = batch_size
                 cursor.execute(query, params)
-                yield from cursor
+                for row in cursor:
+                    if "REVIEW_" in row[4] and normalize_review_tags(row[4]) != row[4]:
+                        raise ValueError("ner_documents에 REVIEW_가 남아 있습니다. 원문 적재 정규화를 먼저 완료하세요.")
+                    yield row
 
 
 def start_review_run(review_case, source, source_version, presses, version_dir, output, batch_size=5000):
@@ -117,18 +121,20 @@ def save_review_batch(connection, rows, review_case, source_version, assignee):
             connection.execute(f"""DELETE FROM cleanup_result r
                 USING public.ner_human_review t WHERE {match}""")
             # xmin이 같을 때만 갱신한다. 실행 도중 사람이 저장한 수정문을 보존한다.
+            # 기존 original_form은 갱신하지 않는다. 불일치는 원문 적재 상태를 바로잡은 뒤 처리한다.
             updated = connection.execute(f"""UPDATE public.ner_human_review_add t SET
-                original_form=r.original_form,modified_form=r.modified_form,
+                modified_form=r.modified_form,
                 review_status=r.review_status,review_method='일괄처리',
-                is_modified=(r.modified_form<>r.original_form),
+                is_modified=(r.modified_form IS DISTINCT FROM r.source),
                 updated_at=CASE WHEN r.review_status='완료' THEN now() END
                 FROM cleanup_result r WHERE {match} AND t.xmin::text=r.row_version
+                  AND t.original_form IS NOT DISTINCT FROM r.source
             """).rowcount
             inserted = connection.execute("""INSERT INTO public.ner_human_review_add (
                 data_version,press,doc_id,sentence_id,original_form,modified_form,
                 review_status,review_method,is_modified,assignee,updated_at)
-                SELECT data_version,press,doc_id,sentence_id,original_form,modified_form,
-                       review_status,'일괄처리',modified_form<>original_form,%s,
+                SELECT data_version,press,doc_id,sentence_id,source,modified_form,
+                       review_status,'일괄처리',modified_form IS DISTINCT FROM source,%s,
                        CASE WHEN review_status='완료' THEN now() END
                 FROM cleanup_result WHERE row_version IS NULL
                 ON CONFLICT (data_version,press,doc_id,sentence_id) DO NOTHING
@@ -137,10 +143,11 @@ def save_review_batch(connection, rows, review_case, source_version, assignee):
             inserted = 0
             updated = connection.execute(f"""UPDATE public.ner_human_review t SET
                 modified_form=r.modified_form,review_status=r.review_status,
-                is_modified=(r.modified_form<>r.original_form),
+                is_modified=(r.modified_form IS DISTINCT FROM r.source),
                 updated_at=CASE WHEN r.review_status='완료' THEN now() END
                 FROM cleanup_result r WHERE {match} AND t.xmin::text=r.row_version
                   AND t.review_status='미완료'
+                  AND t.original_form IS NOT DISTINCT FROM r.source
             """).rowcount
     return dict(proposed=len(rows),inserted=inserted,updated=updated,
                 skipped=len(rows)-inserted-updated)
@@ -165,7 +172,7 @@ def prepare_review_results(db, approved_final, review_case):
             REQUIRED_REVIEW_RULES)
         db.execute("""CREATE TABLE review_result AS
             SELECT r.version AS data_version,r.press,r.doc AS doc_id,r.sid AS sentence_id,
-                   r.source,r.original AS original_form,s.form AS modified_form,r.row_version,
+                   r.source,r.source AS original_form,s.form AS modified_form,r.row_version,
                    CASE WHEN m.sid IS NOT NULL THEN '미완료'
                         WHEN a.form=s.form OR (? AND NOT EXISTS (
                        SELECT 1 FROM event e WHERE e.sid=r.sid AND e.status='manual'))

@@ -12,6 +12,7 @@ from pathlib import Path
 from functools import cache
 
 from src.data_processing.prepare.tagged_text import plain, roster, spans
+from src.data_processing.prepare.tagged_text import normalize_review_tags as normalize
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = ROOT / "analysis/error_analysis/all_pass_ner_tagged_5"
@@ -199,14 +200,6 @@ def remove_mistags(form):
         if action["status"] == "apply":
             result = result[:action["a"]] + action["after"] + result[action["b"]:]
     return result
-
-
-def normalize(form):
-    for left, right, *_, raw in reversed(spans(form)):
-        if raw.startswith("REVIEW_"):
-            i = form.rindex(raw, left, right)
-            form = form[:i] + form[i + len("REVIEW_"):]
-    return form
 
 
 def csv_rows(path):
