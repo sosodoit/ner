@@ -132,14 +132,14 @@ def render_review_statistics(data):
         title_col, refresh_col = st.columns([10, 0.5], vertical_alignment="center")
         title_col.markdown("**NER 검수 현황**")
         refresh_col.button("", icon=":material/refresh:", help="검수 현황 재조회", type="tertiary", on_click=refresh_dashboard)
-        st.caption("우측 새로고침 아이콘을 누르면 **최신 데이터로 다시 조회**합니다.")
+        st.caption("우측 새로고침 아이콘을 누르면 최신 데이터로 다시 조회합니다.")
         st.caption("집계 단위는 고유 기사 건수입니다.")
-        st.caption("**자동수정**은 추가처리 문장의 최신 결과가 모두 완료된 기사와 일괄처리 기사의 합집합입니다. 괄호는 일괄처리 기사 수입니다.")
-        st.caption("기존 검수대상 기사 안의 비대상 문장도 추가처리 집계에 포함합니다. 데이터버전명으로 제한하지 않습니다.")
-        st.caption("**자동수정(미완료)**는 추가처리 문장 중 미완료가 남은 고유 기사 수입니다.")
-        st.caption("**전체검수대상**은 자동수정(미완료)·계엄기사·휴먼검수 대상의 합집합입니다. 항목 간 중복 기사는 한 번만 집계합니다.")
-        st.caption("**전체검수완료**는 해당 기사의 필요한 검수 문장이 모두 완료된 경우입니다. 자동수정만 해당하는 기사는 전체검수대상에 포함하지 않습니다.")
-        st.caption("문장에 개체 오류가 하나라도 있으면 오류로 판정합니다.")
+        # st.caption("**자동수정**은 추가처리 문장의 최신 결과가 모두 완료된 기사와 일괄처리 기사의 합집합입니다. 괄호는 일괄처리 기사 수입니다.")
+        # st.caption("기존 검수대상 기사 안의 비대상 문장도 추가처리 집계에 포함합니다. 데이터버전명으로 제한하지 않습니다.")
+        # st.caption("**자동수정(미완료)**는 추가처리 문장 중 미완료가 남은 고유 기사 수입니다.")
+        # st.caption("**전체검수대상**은 자동수정(미완료)·계엄기사·휴먼검수 대상의 합집합입니다. 항목 간 중복 기사는 한 번만 집계합니다.")
+        # st.caption("**전체검수완료**는 해당 기사의 필요한 검수 문장이 모두 완료된 경우입니다. 자동수정만 해당하는 기사는 전체검수대상에 포함하지 않습니다.")
+        # st.caption("문장에 개체 오류가 하나라도 있으면 오류로 판정합니다.")
 
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 탭 구성
@@ -183,7 +183,7 @@ def render_review_statistics(data):
                      column_config={"완료율": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")})
 
     with tab2:
-        st.caption("각 검수방식 안에서 고유 기사 수를 집계합니다. 방식 간 중복이 있어 각 행의 합은 전체검수대상과 다를 수 있습니다.")
+        st.caption("제목의 휴먼검수대상은 계엄기사·휴먼검수의 고유 기사 수입니다. 방식 간 중복은 한 번만 세며 자동수정(미완료)은 포함하지 않습니다.")
         #---------------------------------------------------------------------------------------------------------
         # 본문 - 언론사별 검수 방식
         #---------------------------------------------------------------------------------------------------------
@@ -199,9 +199,9 @@ def render_review_statistics(data):
             values.loc["LLM검수", "룰검출대상"] = row.rule_count
             values["LLM검수대상"] = 0
             values.loc["LLM검수", "LLM검수대상"] = llm_target_count
-            target_ratio = row.target_count / row.original_count * 100 if row.original_count else 0
+            target_ratio = row.human_target_count / row.original_count * 100 if row.original_count else 0
             
-            with st.expander(f"{row.press} · 원본 {row.original_count:,}기사 · 전체검수대상 {row.target_count:,}기사 · 전체검수비율: {target_ratio:.1f}%"):
+            with st.expander(f"{row.press} · 원본 {row.original_count:,}건 · 휴먼검수대상 총 {row.human_target_count:,}건 (전체 {target_ratio:.1f}%)"):
                 values["미완료 기사"] = values["target_count"] - values["completed_count"]
                 values["완료율"] = values["completed_count"].div(values["target_count"].replace(0, float("nan"))).fillna(0).mul(100)
                 values.index = values.index.map(lambda method: METHOD_DISPLAY_NAMES.get(method, method)).rename("검수방식")
@@ -273,7 +273,7 @@ def render_assignment_panel(data):
     #---------------------------------------------------------------------------------------------------------
     with st.container(border=True):
         st.markdown("**배정 현황**")
-        st.caption("미배정 건수는 미배정 행에 표시됩니다. 선택 조건에 맞는 기사를 기사ID 순서로 배정/재배정합니다.")
+        # st.caption("미배정 건수는 미배정 행에 표시됩니다. 선택 조건에 맞는 기사를 기사ID 순서로 배정/재배정합니다.")
 
         #---------------------------------------------------------------------------------------------------------
         # 담당자 배정 - 배정 현황 집계
