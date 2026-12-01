@@ -17,6 +17,12 @@ INDEX_STATEMENTS = (
     "ON public.ner_entity_frequency (entity_name, entity_type)",
     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_frequency_count "
     "ON public.ner_entity_frequency (mention_count DESC, entity_name DESC, entity_type DESC)",
+    "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_press_frequency_key "
+    "ON public.ner_entity_press_frequency (press_id, entity_name, entity_type)",
+    "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_press_frequency_count "
+    "ON public.ner_entity_press_frequency (press_id, mention_count DESC, entity_name DESC, entity_type DESC)",
+    "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_location_press_entity "
+    "ON public.ner_entity_location (press_id, entity_name, entity_type, doc_id, sentence_id)",
     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_location_entity "
     "ON public.ner_entity_location (entity_name, entity_type, doc_id, sentence_id)",
     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_entity_location_doc "
@@ -25,6 +31,9 @@ INDEX_STATEMENTS = (
 REQUIRED_INDEXES = {
     "idx_entity_frequency_name_type",
     "idx_entity_frequency_count",
+    "idx_entity_press_frequency_key",
+    "idx_entity_press_frequency_count",
+    "idx_entity_location_press_entity",
     "idx_entity_location_entity",
     "idx_entity_location_doc",
 }
@@ -119,6 +128,17 @@ def prepare_catalog(password):
     if not check_admin_password(password):
         raise ValueError("관리 비밀번호가 올바르지 않습니다.")
     with get_postgre_connect() as conn:
+        # 최초 집계 중 기사 재집계가 출현 목록을 변경하지 못하도록 잠근다.
+        with conn.transaction():
+            conn.execute("LOCK TABLE public.ner_entity_mentions IN SHARE ROW EXCLUSIVE MODE")
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS public.ner_entity_press_frequency AS
+                SELECT press_id, entity_name, entity_type, COUNT(*) AS mention_count
+                FROM public.ner_entity_mentions
+                GROUP BY press_id, entity_name, entity_type
+                """
+            )
         conn.autocommit = True
         invalid_indexes = conn.execute(
             """
@@ -161,9 +181,13 @@ def entity_search_pattern(value):
 #---------------------------------------------------------------------------------------------------------
 # 데이터 조회 - 개체명 출현빈도 목록 및 페이지 이동
 #---------------------------------------------------------------------------------------------------------
-def load_catalog_page(after=None, search_text="", limit=50, entity_type=None):
+def load_catalog_page(after=None, search_text="", limit=50, entity_type=None, press_id=None):
     conditions = []
     params = []
+    table = "ner_entity_frequency" if press_id is None else "ner_entity_press_frequency"
+    if press_id is not None:
+        conditions.append("press_id = %s")
+        params.append(press_id)
     if entity_type:
         conditions.append("entity_type = %s")
         params.append(entity_type)
@@ -181,7 +205,7 @@ def load_catalog_page(after=None, search_text="", limit=50, entity_type=None):
             return cursor.execute(
                 f"""
                 SELECT entity_name, entity_type, mention_count
-                FROM public.ner_entity_frequency
+                FROM public.{table}
                 WHERE {" AND ".join(conditions) or "TRUE"}
                 ORDER BY mention_count DESC, entity_name DESC, entity_type DESC
                 LIMIT %s
@@ -191,14 +215,30 @@ def load_catalog_page(after=None, search_text="", limit=50, entity_type=None):
 
 
 #---------------------------------------------------------------------------------------------------------
+# 데이터 조회 - 개체명 목록의 언론사 선택지
+#---------------------------------------------------------------------------------------------------------
+def load_catalog_presses():
+    with get_postgre_connect() as conn:
+        with conn.cursor() as cursor:
+            cursor.execute("SET TRANSACTION READ ONLY")
+            return [row["press_id"] for row in cursor.execute(
+                "SELECT DISTINCT press_id FROM public.ner_entity_press_frequency "
+                "WHERE press_id IS NOT NULL ORDER BY press_id"
+            ).fetchall()]
+
+
+#---------------------------------------------------------------------------------------------------------
 # 데이터 조회 - 선택 개체의 출현 위치
 #---------------------------------------------------------------------------------------------------------
-def load_locations(entity_name, entity_type, after=None, limit=50):
+def load_locations(entity_name, entity_type, after=None, limit=50, press_id=None):
     with get_postgre_connect() as conn:
         with conn.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             where = "" if after is None else "AND (doc_id, sentence_id) > (%s, %s)"
             params = (entity_name, entity_type, limit) if after is None else (entity_name, entity_type, *after, limit)
+            if press_id is not None:
+                where += " AND press_id = %s"
+                params = (*params[:-1], press_id, limit)
             return cursor.execute(
                 f"""
                 SELECT press_id, file_id, doc_id, paragraph_id, sentence_id, mention_count
@@ -282,9 +322,9 @@ def refresh_article(doc_id, password):
             #---------------------------------------------------------------------------------------------------------
             old_rows = cursor.execute(
                 """
-                SELECT entity_name, entity_type, COUNT(*) AS mention_count
+                SELECT press_id, entity_name, entity_type, COUNT(*) AS mention_count
                 FROM public.ner_entity_mentions WHERE doc_id = %s
-                GROUP BY entity_name, entity_type
+                GROUP BY press_id, entity_name, entity_type
                 """,
                 (doc_id,),
             ).fetchall()
@@ -295,17 +335,21 @@ def refresh_article(doc_id, password):
             )
             new_rows = cursor.execute(
                 """
-                SELECT entity_name, entity_type, COUNT(*) AS mention_count
+                SELECT press_id, entity_name, entity_type, COUNT(*) AS mention_count
                 FROM public.ner_entity_mentions WHERE doc_id = %s
-                GROUP BY entity_name, entity_type
+                GROUP BY press_id, entity_name, entity_type
                 """,
                 (doc_id,),
             ).fetchall()
             #---------------------------------------------------------------------------------------------------------
             # 기사 재집계 - 개체별 출현빈도 증감 반영
             #---------------------------------------------------------------------------------------------------------
-            old = {(row["entity_name"], row["entity_type"]): row["mention_count"] for row in old_rows}
-            new = {(row["entity_name"], row["entity_type"]): row["mention_count"] for row in new_rows}
+            old = {}
+            new = {}
+            for rows, counts in ((old_rows, old), (new_rows, new)):
+                for row in rows:
+                    key = (row["entity_name"], row["entity_type"])
+                    counts[key] = counts.get(key, 0) + row["mention_count"]
             for key in sorted(old.keys() | new.keys()):
                 delta = new.get(key, 0) - old.get(key, 0)
                 if delta > 0:
@@ -335,6 +379,42 @@ def refresh_article(doc_id, password):
                         """
                         DELETE FROM public.ner_entity_frequency
                         WHERE entity_name = %s AND entity_type = %s AND mention_count = 0
+                        """,
+                        key,
+                    )
+
+            # 언론사가 변경된 경우에도 이전 언론사에서 차감하고 새 언론사에 반영한다.
+            old_press = {(r["press_id"], r["entity_name"], r["entity_type"]): r["mention_count"] for r in old_rows}
+            new_press = {(r["press_id"], r["entity_name"], r["entity_type"]): r["mention_count"] for r in new_rows}
+            for key in sorted(old_press.keys() | new_press.keys()):
+                delta = new_press.get(key, 0) - old_press.get(key, 0)
+                if delta > 0:
+                    cursor.execute(
+                        """
+                        INSERT INTO public.ner_entity_press_frequency
+                            (press_id, entity_name, entity_type, mention_count)
+                        VALUES (%s, %s, %s, %s)
+                        ON CONFLICT (press_id, entity_name, entity_type) DO UPDATE
+                        SET mention_count = ner_entity_press_frequency.mention_count + EXCLUDED.mention_count
+                        """,
+                        (*key, delta),
+                    )
+                elif delta < 0:
+                    cursor.execute(
+                        """
+                        UPDATE public.ner_entity_press_frequency
+                        SET mention_count = mention_count + %s
+                        WHERE press_id = %s AND entity_name = %s AND entity_type = %s
+                          AND mention_count >= %s
+                        """,
+                        (delta, *key, -delta),
+                    )
+                    if cursor.rowcount != 1:
+                        raise ValueError("언론사별 개체명 빈도표가 출현 원본과 일치하지 않습니다.")
+                    cursor.execute(
+                        """
+                        DELETE FROM public.ner_entity_press_frequency
+                        WHERE press_id = %s AND entity_name = %s AND entity_type = %s AND mention_count = 0
                         """,
                         key,
                     )

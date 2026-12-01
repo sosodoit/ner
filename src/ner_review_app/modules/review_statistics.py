@@ -148,6 +148,7 @@ def load_review_data():
                ) AS unregistered_result_count,
                COUNT(*) FILTER (WHERE a.completed OR b.doc_id IS NOT NULL) AS automatic_count,
                COUNT(*) FILTER (WHERE a.doc_id IS NOT NULL AND NOT a.completed) AS automatic_pending_count,
+               COUNT(n.doc_id) AS human_target_count,
                COUNT(*) FILTER (
                    WHERE n.doc_id IS NOT NULL OR (a.doc_id IS NOT NULL AND NOT a.completed)
                ) AS display_target_count,
@@ -209,7 +210,7 @@ def load_review_data():
     # 기존 대상·샘플 경계는 보존하고 관리자 화면에만 별도 집계 적용
     dashboard_summary = summary.copy()
     display_counts = sample_summary.set_index("press")
-    for column in ("automatic_count", "automatic_pending_count"):
+    for column in ("automatic_count", "automatic_pending_count", "human_target_count"):
         dashboard_summary[column] = display_counts[column]
     dashboard_summary["target_count"] = display_counts["display_target_count"]
     dashboard_summary["completed_count"] = display_counts["display_completed_count"]

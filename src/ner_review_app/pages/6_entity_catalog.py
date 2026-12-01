@@ -19,6 +19,7 @@ from src.ner_review_app.modules.entity_catalog import (
     catalog_ready,
     check_admin_password,
     load_catalog_page,
+    load_catalog_presses,
     load_locations,
     load_pending_articles,
     prepare_catalog,
@@ -48,12 +49,17 @@ def load_review_presses():
     return [row["press"] for row in rows]
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def load_catalog_press_options():
+    return load_catalog_presses()
+
+
 #---------------------------------------------------------------------------------------------------------
 # 상단 - 개체명 목록 안내 및 준비 결과 표시
 #---------------------------------------------------------------------------------------------------------
 with st.container(border=True):
     st.markdown("**개체명 목록**")
-    st.caption("개체명 빈도와 출현 위치를 페이지 단위로 조회합니다.")
+    # st.caption("개체명 빈도와 출현 위치를 페이지 단위로 조회합니다.")
 setup_message = st.session_state.pop("catalog_setup_message", None)
 if setup_message:
     st.success(setup_message)
@@ -71,13 +77,14 @@ except Exception as exc:
 # 기본 설정 - 개체명 목록 인덱스 준비
 #---------------------------------------------------------------------------------------------------------
 if not ready:
-    st.info("대용량 목록 조회와 증분 재집계에 필요한 인덱스가 아직 준비되지 않았습니다.")
+    st.info("언론사별 빈도 집계와 목록 조회에 필요한 테이블·인덱스 준비가 필요합니다.")
     setup_password = st.text_input("관리 비밀번호", type="password", key="catalog_setup_password")
-    if st.button("개체명 목록 인덱스 준비"):
+    if st.button("개체명 목록 테이블·인덱스 준비"):
         try:
-            with st.spinner("인덱스를 준비하고 있습니다. 데이터 규모에 따라 시간이 걸릴 수 있습니다."):
+            with st.spinner("언론사별 빈도와 인덱스를 준비하고 있습니다. 데이터 규모에 따라 시간이 걸릴 수 있습니다."):
                 prepare_catalog(setup_password)
-            st.session_state["catalog_setup_message"] = "인덱스 준비가 끝났습니다."
+            load_catalog_press_options.clear()
+            st.session_state["catalog_setup_message"] = "언론사별 빈도 테이블과 인덱스 준비가 끝났습니다."
             st.rerun()
         except Exception as exc:
             st.error(f"인덱스 준비 실패: {exc}")
@@ -92,15 +99,27 @@ with catalog_tab:
     #---------------------------------------------------------------------------------------------------------
     # 개체명 조회 - 검색 조건 및 페이지 초기화
     #---------------------------------------------------------------------------------------------------------
+    try:
+        catalog_press = st.selectbox(
+            "언론사", [None, *load_catalog_press_options()],
+            format_func=lambda value: "전체 언론사" if value is None else value,
+            key="catalog_press",
+        )
+    except Exception as exc:
+        st.error(f"언론사 목록 조회 실패: {exc}")
+        st.stop()
     entity_search = st.text_input("개체명 · 분류 검색", placeholder="개체명 또는 분류의 일부 입력").strip()
     entity_type = st.selectbox("분류", ["전체", "PS", "LC", "OG", "AF", "DT", "EV"])
     if (
         st.session_state.get("catalog_search") != entity_search
         or st.session_state.get("catalog_entity_type") != entity_type
+        or st.session_state.get("catalog_selected_press") != catalog_press
     ):
         st.session_state["catalog_search"] = entity_search
         st.session_state["catalog_entity_type"] = entity_type
+        st.session_state["catalog_selected_press"] = catalog_press
         st.session_state["catalog_page_starts"] = [None]
+        st.session_state["catalog_location_starts"] = [None]
     starts = st.session_state["catalog_page_starts"]
     #---------------------------------------------------------------------------------------------------------
     # 개체명 조회 - 출현빈도 목록 표시
@@ -109,6 +128,7 @@ with catalog_tab:
         rows = load_catalog_page(
             starts[-1], entity_search, 51,
             entity_type=None if entity_type == "전체" else entity_type,
+            press_id=catalog_press,
         )
         visible = rows[:50]
         st.dataframe(
@@ -142,14 +162,15 @@ with catalog_tab:
             )
             entity = visible[selected]
             entity_key = (entity["entity_name"], entity["entity_type"])
-            if st.session_state.get("catalog_location_entity") != entity_key:
-                st.session_state["catalog_location_entity"] = entity_key
+            location_key = (catalog_press, *entity_key)
+            if st.session_state.get("catalog_location_entity") != location_key:
+                st.session_state["catalog_location_entity"] = location_key
                 st.session_state["catalog_location_starts"] = [None]
             location_starts = st.session_state["catalog_location_starts"]
             #---------------------------------------------------------------------------------------------------------
             # 개체명 조회 - 출현 위치 목록 표시
             #---------------------------------------------------------------------------------------------------------
-            locations = load_locations(*entity_key, location_starts[-1], 51)
+            locations = load_locations(*entity_key, location_starts[-1], 51, press_id=catalog_press)
             # st.caption(f"출현 위치 {len(location_starts)}페이지")
             st.dataframe(
                 pd.DataFrame(locations[:50]).rename(columns={
@@ -178,7 +199,7 @@ with refresh_tab:
     #---------------------------------------------------------------------------------------------------------
     # 기사 재집계 - 처리 기준 안내 및 이전 결과 표시
     #---------------------------------------------------------------------------------------------------------
-    st.caption("수정 완료 상태의 문장을 기사 전체의 출현 목록·빈도·위치를 한 트랜잭션에서 갱신합니다.")
+    st.caption("수정 완료 문장을 반영하여 기사 전체의 출현 목록·위치와 전체·언론사별 빈도를 한 트랜잭션에서 갱신합니다.")
     refresh_message = st.session_state.pop("catalog_refresh_message", None)
     if refresh_message:
         st.success(refresh_message)
@@ -239,6 +260,7 @@ with refresh_tab:
                             failures.append({"기사ID": row["doc_id"], "실패 사유": str(exc)})
                         progress.progress(index / len(pending), text=f"{index:,} / {len(pending):,}기사 처리")
                     st.session_state["catalog_batch_result"] = {"completed": completed, "failures": failures}
+                    load_catalog_press_options.clear()
                     st.rerun()
             #---------------------------------------------------------------------------------------------------------
             # 기사 재집계 - 기사 ID 지정 재처리
@@ -255,6 +277,7 @@ with refresh_tab:
                 )
             if article_refresh_clicked:
                 count = refresh_article(doc_id.strip(), password)
+                load_catalog_press_options.clear()
                 st.session_state["catalog_refresh_message"] = f"{doc_id.strip()} · 개체명 출현 {count:,}건을 반영했습니다."
                 st.rerun()
     except Exception as exc:
