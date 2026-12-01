@@ -37,8 +37,8 @@ def review_rows(review_case, source_version, versions, batch_size):
     # 따라서 LLM이 정상으로 판정한 문장도 DB 상태가 미완료이면 포함한다.
     # 기사 수는 이 조건의 문장이 하나라도 있는 doc_id를 중복 제거해 센다.
     query = """
-        SELECT n.sentence_id, %s::text, n.publisher, n.doc_id, n.form,
-               n.form, n.form, a.xmin::text
+        SELECT n.sentence_id, n.data_version, n.publisher, n.doc_id, n.form,
+               n.form, COALESCE(a.modified_form, n.form), a.xmin::text
         FROM public.ner_documents n
         LEFT JOIN public.ner_human_review_add a
           ON (a.data_version,a.press,a.doc_id,a.sentence_id)
@@ -60,7 +60,7 @@ def review_rows(review_case, source_version, versions, batch_size):
     with get_postgre_connect() as connection:
         connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         for press, version in versions.items():
-            params = ((version,version,press,source_version,version) if outside
+            params = ((source_version,press,source_version,version) if outside
                       else (version,press,source_version))
             with connection.cursor(name="cleanup_scope") as cursor:
                 cursor.itersize = batch_size
@@ -97,7 +97,11 @@ def start_review_run(review_case, source, source_version, presses, version_dir, 
 
 
 # 배치 저장 — 언론사별 기사 수를 제한해 트랜잭션과 재시도 범위를 작게 유지한다.
-def save_review_batch(connection, rows, review_case, source_version, assignee):
+def save_review_batch(connection, rows, review_case, source_version, assignee, versions=None):
+    if review_case == "검수대상 밖" and (
+        not versions or any(row[0] != source_version for row in rows)
+    ):
+        raise ValueError("원본 버전 기준 작업 사본을 새로 생성한 뒤 저장하세요.")
     with connection.transaction():
         connection.execute("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
         connection.execute("""CREATE TEMP TABLE cleanup_result (
@@ -118,27 +122,46 @@ def save_review_batch(connection, rows, review_case, source_version, assignee):
         """, (source_version,))
         match = "(t.data_version,t.press,t.doc_id,t.sentence_id)=(r.data_version,r.press,r.doc_id,r.sentence_id)"
         if review_case == "검수대상 밖":
-            connection.execute(f"""DELETE FROM cleanup_result r
-                USING public.ner_human_review t WHERE {match}""")
+            connection.execute("""DELETE FROM cleanup_result r
+                USING public.ner_human_review t
+                WHERE t.press=r.press AND t.doc_id=r.doc_id AND t.sentence_id=r.sentence_id
+                  AND t.data_version=ANY(%s)
+            """, (list(versions.values()),))
+            # 미통합 검수 버전의 행과 중복 저장하지 않는다.
+            connection.execute("""DELETE FROM cleanup_result r WHERE EXISTS (
+                SELECT 1 FROM public.ner_human_review_add a
+                WHERE a.press=r.press AND a.doc_id=r.doc_id AND a.sentence_id=r.sentence_id
+                  AND a.original_form=r.source
+                  AND a.data_version=(%s::jsonb ->> r.press)
+            )""", (json.dumps(versions,ensure_ascii=False),))
             # xmin이 같을 때만 갱신한다. 실행 도중 사람이 저장한 수정문을 보존한다.
             # 기존 original_form은 갱신하지 않는다. 불일치는 원문 적재 상태를 바로잡은 뒤 처리한다.
             updated = connection.execute(f"""UPDATE public.ner_human_review_add t SET
                 modified_form=r.modified_form,
                 review_status=r.review_status,review_method='일괄처리',
                 is_modified=(r.modified_form IS DISTINCT FROM r.source),
-                updated_at=CASE WHEN r.review_status='완료' THEN now() END
+                updated_at=CASE WHEN r.review_status='완료' THEN now() END,
+                change_log=COALESCE(t.change_log,'[]'::jsonb) || jsonb_build_array(
+                    jsonb_build_object('작업','대상 밖 자동정제','작업자',%s::text,'시각',now(),
+                                       '검수실행버전',(%s::jsonb ->> r.press),
+                                       '이전값',to_jsonb(t)-'change_log',
+                                       '검수문',r.modified_form,'이후상태',r.review_status))
                 FROM cleanup_result r WHERE {match} AND t.xmin::text=r.row_version
                   AND t.original_form IS NOT DISTINCT FROM r.source
-            """).rowcount
+                  AND t.assignee = '자동정제'
+            """, (assignee,json.dumps(versions,ensure_ascii=False))).rowcount
             inserted = connection.execute("""INSERT INTO public.ner_human_review_add (
                 data_version,press,doc_id,sentence_id,original_form,modified_form,
-                review_status,review_method,is_modified,assignee,updated_at)
+                review_status,review_method,is_modified,assignee,updated_at,change_log)
                 SELECT data_version,press,doc_id,sentence_id,source,modified_form,
                        review_status,'일괄처리',modified_form IS DISTINCT FROM source,%s,
-                       CASE WHEN review_status='완료' THEN now() END
+                       CASE WHEN review_status='완료' THEN now() END,
+                       jsonb_build_array(jsonb_build_object('작업','대상 밖 자동정제',
+                           '작업자',%s::text,'시각',now(),'검수문',modified_form,'이후상태',review_status,
+                           '검수실행버전',(%s::jsonb ->> press)))
                 FROM cleanup_result WHERE row_version IS NULL
                 ON CONFLICT (data_version,press,doc_id,sentence_id) DO NOTHING
-            """, (assignee,)).rowcount
+            """, (assignee,assignee,json.dumps(versions,ensure_ascii=False))).rowcount
         else:
             inserted = 0
             updated = connection.execute(f"""UPDATE public.ner_human_review t SET
@@ -237,7 +260,7 @@ def save_review_run(db, output, approved_final, assignee, article_batch_size=500
                     print(press, "완료 배치 건너뜀", len(selected), "기사", flush=True)
                 else:
                     stats = save_review_batch(connection, rows, context["review_case"],
-                                              context["source_version"], assignee)
+                                              context["source_version"], assignee, context.get("versions"))
                     db.execute("INSERT INTO review_save_batch VALUES (?,?)", (batch_key,packed(stats)))
                     db.commit()
                     print(press, len(selected), "기사 저장", packed(stats), flush=True)

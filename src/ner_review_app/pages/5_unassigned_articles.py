@@ -570,6 +570,7 @@ if additional_tab.open:
             #---------------------------------------------------------------------------------------------------------
             for index, row in enumerate(sentences, start=1):
                 identity = (reviewer, row['data_version'], row['press'], row['doc_id'], row['sentence_id'])
+                source_version_matches = row.get('is_source_version', True)
                 widget_key = 'added_modified_' + hashlib.md5(repr(identity).encode()).hexdigest()
                 snapshot_key = widget_key + '_snapshot'
                 conflict = st.session_state.get('added_review_conflicts', {}).get(widget_key)
@@ -585,6 +586,8 @@ if additional_tab.open:
                         st.success(f"문장 {index:02d} · {row['sentence_id']} · {'수정완료' if row['is_modified'] else '이상없음'}")
                     else:
                         st.markdown(f"`문장 {index:02d} · {row['sentence_id']}` `검수상태: 미완료`")
+                    if not source_version_matches:
+                        st.warning('기존 검수 실행 버전의 행입니다. 원본 버전 통합 승인 전에는 조회만 가능합니다.')
                     change = row.get('last_change') or {}
                     if change.get('보류사유') and (change.get('검수문') == row['modified_form']
                             or change.get('검수문') is None and row['modified_form'] == original):
@@ -598,6 +601,7 @@ if additional_tab.open:
                         st.markdown(after, unsafe_allow_html=True)
                     st.text_area(
                         '수정문 입력', key=widget_key, height=110, persist_state='session',
+                        disabled=not source_version_matches,
                         on_change=save_additional_sentence, args=(row, widget_key, reviewer, '미완료', position),
                     )
                     if conflict:
@@ -608,12 +612,12 @@ if additional_tab.open:
                     action_col.button(
                         '재수정완료' if row['review_status'] == '완료' else '수정완료',
                         key=widget_key + '_complete', width='stretch', type='primary',
-                        disabled=bool(conflict) or current == original,
+                        disabled=not source_version_matches or bool(conflict) or current == original,
                         on_click=save_additional_sentence, args=(row, widget_key, reviewer, '완료', position),
                     )
                     no_issue_col.button(
                         '이상없음', key=widget_key + '_normal', width='stretch',
-                        disabled=bool(conflict) or current != original,
+                        disabled=not source_version_matches or bool(conflict) or current != original,
                         on_click=save_additional_sentence, args=(row, widget_key, reviewer, '완료', position),
                     )
                     st.caption(f"저장 담당자: {row.get('assignee') or '미배정'} · 현재 검수자: {reviewer}")

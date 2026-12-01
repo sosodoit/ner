@@ -201,7 +201,7 @@ def render_review_statistics(data):
             values.loc["LLM검수", "LLM검수대상"] = llm_target_count
             target_ratio = row.human_target_count / row.original_count * 100 if row.original_count else 0
             
-            with st.expander(f"{row.press} · 원본 {row.original_count:,}건 · 휴먼검수대상 총 {row.human_target_count:,}건 (전체 {target_ratio:.1f}%)"):
+            with st.expander(f"{row.press} · 원본 {row.original_count:,}건 · 휴먼검수대상 총 {row.human_target_count:,}건 (전체 {target_ratio:.0f}%)"):
                 values["미완료 기사"] = values["target_count"] - values["completed_count"]
                 values["완료율"] = values["completed_count"].div(values["target_count"].replace(0, float("nan"))).fillna(0).mul(100)
                 values.index = values.index.map(lambda method: METHOD_DISPLAY_NAMES.get(method, method)).rename("검수방식")

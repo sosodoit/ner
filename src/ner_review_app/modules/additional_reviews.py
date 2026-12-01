@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 # ***************************************************
 # * 모듈명: 샘플 추가검수 조회 및 저장
-# * 작성일: 2026-11-30
+# * 작성일: 2026-12-01
 # * 설명: 추가 검수의 버전별 작업 목록과 문장별 검수 결과 저장
 # ***************************************************
+import json
 import streamlit as st
 
 from src.ner_review_app.modules.postgredb import get_postgre_connect
@@ -61,33 +62,72 @@ def load_added_review_sentences(press, doc_id, version=None):
     with get_postgre_connect() as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         return conn.execute(f"""
-            SELECT *, xmin::text AS row_version, change_log -> -1 AS last_change
-            FROM public.ner_human_review_add
-            WHERE press = %s AND doc_id = %s {version_condition}
-            ORDER BY data_version DESC, sentence_id
+            SELECT a.*, a.xmin::text AS row_version, a.change_log -> -1 AS last_change,
+                   EXISTS (SELECT 1 FROM public.ner_documents n
+                           WHERE n.publisher=a.press AND n.doc_id=a.doc_id AND n.sentence_id=a.sentence_id
+                             AND n.data_version=a.data_version AND n.form=a.original_form) AS is_source_version
+            FROM public.ner_human_review_add a
+            WHERE a.press = %s AND a.doc_id = %s {version_condition}
+            ORDER BY a.data_version DESC, a.sentence_id
         """, params).fetchall()
 
 
-def save_added_review(row, modified_form, status, reviewer):
+def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False):
     """조회 시점의 행만 갱신하여 다른 담당자·자동처리의 변경 덮어쓰기 방지."""
     if status not in ("완료", "미완료"):
         raise ValueError("검수 상태를 확인하세요.")
     if not reviewer or not isinstance(modified_form, str):
         raise ValueError("담당자와 수정문을 확인하세요.")
     with get_postgre_connect() as conn:
-        saved = conn.execute("""
-            UPDATE public.ner_human_review_add
-            SET modified_form = %s, review_status = %s,
-                is_modified = (%s IS DISTINCT FROM COALESCE(original_form, '')),
-                assignee = %s,
-                updated_at = CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP ELSE NULL END
-            WHERE data_version = %s AND press = %s AND doc_id = %s AND sentence_id = %s
-              AND xmin::text = %s
-            RETURNING xmin::text AS row_version
-        """, (modified_form, status, modified_form, reviewer, status, row["data_version"],
-              row["press"], row["doc_id"], row["sentence_id"], row["row_version"])).fetchone()
-        if saved is None:
-            raise ValueError("다른 작업에서 이 문장이 변경되었습니다. 기사를 다시 불러온 뒤 확인하세요.")
+        source = conn.execute("""
+            SELECT data_version FROM public.ner_documents
+            WHERE publisher = %s AND doc_id = %s AND sentence_id = %s AND form = %s AND data_version = %s
+            FOR SHARE
+        """, (row["press"], row["doc_id"], row["sentence_id"], row["original_form"], row["data_version"])).fetchone()
+        if not source or source["data_version"] != row["data_version"]:
+            raise ValueError("원본 데이터버전과 일치하지 않습니다. 기존 행은 통합 승인 후 수정할 수 있습니다.")
+        history = json.dumps({"작업": "추가검수 수정", "작업자": reviewer,
+                              "검수문": modified_form, "이후상태": status,
+                              "검수실행버전": row.get("review_data_version")}, ensure_ascii=False)
+        if allow_insert and row.get("row_version") is None:
+            saved = conn.execute("""
+                INSERT INTO public.ner_human_review_add (
+                    data_version, press, doc_id, sentence_id, original_form, modified_form,
+                    review_method, review_status, is_modified, assignee, updated_at, change_log
+                ) SELECT %s,%s,%s,%s,%s,%s,%s,%s,%s,%s,
+                         CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP END,
+                         jsonb_build_array(%s::jsonb || jsonb_build_object('시각', now()))
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM public.ner_human_review_add
+                    WHERE press=%s AND doc_id=%s AND sentence_id=%s AND original_form=%s
+                      AND data_version = ANY(%s)
+                )
+                ON CONFLICT (data_version, press, doc_id, sentence_id) DO NOTHING
+                RETURNING xmin::text AS row_version
+            """, (row["data_version"], row["press"], row["doc_id"], row["sentence_id"],
+                  row["original_form"], modified_form,
+                  "계엄기사" if row.get("review_method") == "휴먼검수" else row.get("review_method") or "LLM검수",
+                  status, modified_form != row["original_form"], reviewer, status, history,
+                  row["press"], row["doc_id"], row["sentence_id"], row["original_form"],
+                  [row["data_version"], row.get("review_data_version") or row["data_version"]])).fetchone()
+            if saved is None:
+                raise ValueError("같은 문장의 기존 행이 있습니다. 다시 조회하거나 버전 통합 승인을 먼저 진행하세요.")
+        else:
+            saved = conn.execute("""
+                UPDATE public.ner_human_review_add a
+                SET modified_form = %s, review_status = %s,
+                    is_modified = (%s IS DISTINCT FROM COALESCE(original_form, '')),
+                    assignee = %s,
+                    updated_at = CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP ELSE NULL END,
+                    change_log = COALESCE(change_log, '[]'::jsonb) || jsonb_build_array(
+                        %s::jsonb || jsonb_build_object('시각', now(), '이전값', to_jsonb(a) - 'change_log'))
+                WHERE data_version = %s AND press = %s AND doc_id = %s AND sentence_id = %s
+                  AND xmin::text = %s
+                RETURNING xmin::text AS row_version
+            """, (modified_form, status, modified_form, reviewer, status, history, row["data_version"],
+                  row["press"], row["doc_id"], row["sentence_id"], row["row_version"])).fetchone()
+            if saved is None:
+                raise ValueError("다른 작업에서 이 문장이 변경되었습니다. 기사를 다시 불러온 뒤 확인하세요.")
     load_added_review_scopes.clear()
     load_review_data.clear()
     for assignee in {row.get("assignee"), reviewer}:

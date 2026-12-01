@@ -20,6 +20,7 @@ from src.ner_review_app.modules.entity_catalog import entity_search_pattern
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, METHOD_DISPLAY_NAMES, REVIEW_SCOPE_CTES
 from src.ner_review_app.modules.review_statistics import load_review_data
+from src.ner_review_app.modules.additional_reviews import save_added_review
 from src.ner_review_app.modules._article_list_state import get_article_list_state, remember_article_filters, render_article_selector
 
 
@@ -436,40 +437,12 @@ def save_review_item(item, assignee, modified_form, review_status):
 # 기능 - 추가 검수 문장 저장
 #---------------------------------------------------------------------------------------------------------
 def save_review_add_item(item, assignee, modified_form, review_status):
-    query = """
-        INSERT INTO public.ner_human_review_add (
-            data_version, press, doc_id, sentence_id, original_form,
-            modified_form, review_method, review_status, is_modified,
-            assignee, updated_at
-        )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP ELSE NULL END)
-        ON CONFLICT (data_version, press, doc_id, sentence_id)
-        DO UPDATE SET
-            modified_form = EXCLUDED.modified_form,
-            review_method = EXCLUDED.review_method,
-            review_status = EXCLUDED.review_status,
-            is_modified = coalesce(EXCLUDED.modified_form, ner_human_review_add.original_form)
-                          IS DISTINCT FROM ner_human_review_add.original_form,
-            updated_at = EXCLUDED.updated_at
-    """
-    with get_postgre_connect() as conn:
-        conn.execute(
-            query,
-            (
-                item["data_version"],
-                item["press"],
-                item["doc_id"],
-                item["sentence_id"],
-                item.get("original_form") or "",
-                modified_form,
-                item.get("review_method") or "LLM검수",
-                review_status,
-                is_modified_form(modified_form, item.get("original_form")),
-                assignee,
-                review_status,
-            ),
-        )
+    # 화면의 검수 실행 버전과 추가 문장의 원본 저장 버전 분리
+    storage_row = dict(item, data_version=item["source_data_version"],
+                       row_version=item.get("additional_row_version"), review_data_version=item["data_version"])
+    item["additional_row_version"] = save_added_review(
+        storage_row, modified_form, review_status, assignee, allow_insert=True,
+    )
     invalidate_review_rows(item["press"], assignee, [item["doc_id"]], status_changed=False)
     load_review_data.clear()
 
@@ -1042,6 +1015,8 @@ def fetch_article_sentences(
         )
         SELECT
             target.data_version AS data_version,
+            n.data_version AS source_data_version,
+            a.xmin::text AS additional_row_version,
             target.press AS press,
             n.doc_id AS doc_id,
             n.sentence_id AS sentence_id,
@@ -1078,7 +1053,7 @@ def fetch_article_sentences(
             {selected_rule_columns}
         FROM target
         JOIN public.ner_documents AS n
-          ON n.doc_id = target.doc_id
+          ON n.doc_id = target.doc_id AND n.publisher = target.press
         LEFT JOIN public.ner_human_review AS h
           ON h.data_version = target.data_version
          AND h.press = target.press
@@ -1089,7 +1064,7 @@ def fetch_article_sentences(
           ON s.data_version = h.data_version AND s.press = h.press
          AND s.doc_id = h.doc_id AND s.sentence_id = h.sentence_id
         LEFT JOIN public.ner_human_review_add AS a
-          ON a.data_version = target.data_version
+          ON a.data_version = n.data_version
          AND a.press = target.press
          AND a.doc_id = n.doc_id
          AND a.sentence_id = n.sentence_id
@@ -1133,6 +1108,8 @@ def group_sentences(rows, selected_rules):
             sentence_key,
             {
                 "data_version": data_version,
+                "source_data_version": row.get("source_data_version"),
+                "additional_row_version": row.get("additional_row_version"),
                 "press": press,
                 "doc_id": doc_id,
                 "sentence_id": sentence_id,
