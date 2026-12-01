@@ -2327,13 +2327,23 @@ else:
             display_grouped,
             key=sentence_sort_key,
         )
-        st.caption(f"전체 기사 문장 {len(selected_sentence_keys):,}개")
     else:
         display_grouped = grouped
         selected_sentence_keys = docs[selected_doc_key]
-        if selected_review_method == HUMAN_REVIEW_METHOD and completion_status != "전체":
-            selected_sentence_keys = [key for key in selected_sentence_keys
-                                      if (grouped[key]["review_status"] or "미완료") == completion_status]
+
+    if completion_status != "전체" and (
+        selected_review_method == "휴먼검수"
+        or selected_review_method == HUMAN_REVIEW_METHOD and not show_full_article
+    ):
+        selected_sentence_keys = [
+            key for key in selected_sentence_keys
+            if (display_grouped[key]["review_status"] or "미완료") == completion_status
+        ]
+
+    if show_full_article:
+        st.caption(f"전체 기사 문장 {len(selected_sentence_keys):,}개")
+    if not selected_sentence_keys:
+        st.info("현재 검수상태에 해당하는 문장이 없습니다.")
 
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 표시할 문장의 수정 상태 복원
