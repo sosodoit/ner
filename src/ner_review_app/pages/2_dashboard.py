@@ -122,7 +122,7 @@ def assign_articles(press, review_methods, assignee, article_count, password, co
 # 화면 - 검수 현황 렌더링
 #---------------------------------------------------------------------------------------------------------
 def render_review_statistics(data):
-    summary = data["summary"]
+    summary = data["dashboard_summary"]
     methods = data["methods"]
 
     #---------------------------------------------------------------------------------------------------------
@@ -134,8 +134,11 @@ def render_review_statistics(data):
         refresh_col.button("", icon=":material/refresh:", help="검수 현황 재조회", type="tertiary", on_click=refresh_dashboard)
         st.caption("우측 새로고침 아이콘을 누르면 **최신 데이터로 다시 조회**합니다.")
         st.caption("집계 단위는 고유 기사 건수입니다.")
-        st.caption("**전체검수대상**은 계엄기사·일괄처리·휴먼검수 대상의 고유 기사 수입니다. 검수방식이 겹쳐도 한 번만 집계합니다.")
-        st.caption("**전체검수완료**는 해당 기사의 모든 검수 대상 문장이 완료된 경우입니다. 전체검수대상 + 샘플검수대상 = 원본기사입니다.")
+        st.caption("**자동수정**은 추가처리 문장의 최신 결과가 모두 완료된 기사와 일괄처리 기사의 합집합입니다. 괄호는 일괄처리 기사 수입니다.")
+        st.caption("기존 검수대상 기사 안의 비대상 문장도 추가처리 집계에 포함합니다. 데이터버전명으로 제한하지 않습니다.")
+        st.caption("**자동수정(미완료)**는 추가처리 문장 중 미완료가 남은 고유 기사 수입니다.")
+        st.caption("**전체검수대상**은 자동수정(미완료)·계엄기사·휴먼검수 대상의 합집합입니다. 항목 간 중복 기사는 한 번만 집계합니다.")
+        st.caption("**전체검수완료**는 해당 기사의 필요한 검수 문장이 모두 완료된 경우입니다. 자동수정만 해당하는 기사는 전체검수대상에 포함하지 않습니다.")
         st.caption("문장에 개체 오류가 하나라도 있으면 오류로 판정합니다.")
 
     #---------------------------------------------------------------------------------------------------------
@@ -149,12 +152,16 @@ def render_review_statistics(data):
         # 본문 - 언론사별 검수 현황
         #---------------------------------------------------------------------------------------------------------
         count_labels = {
-            "original_count": "원본기사", "batch_count": "일괄처리", "martial_count": "계엄기사", "rule_error_count": "휴먼검수",
+            "original_count": "원본기사", "automatic_count": "자동수정",
+            "automatic_pending_count": "자동수정(미완료)", "martial_count": "계엄기사", "rule_error_count": "휴먼검수",
             "target_count": "전체검수대상", "completed_count": "전체검수완료", "incomplete_count": "전체검수미완료",
         }
-        totals = summary[list(count_labels)].sum().to_dict()
+        totals = summary[[*count_labels, "batch_count"]].sum().to_dict()
         display = pd.concat([pd.DataFrame([{"press": "전체합계", **totals}]), summary], ignore_index=True)
         display["완료율"] = (display["completed_count"].div(display["target_count"].replace(0, float("nan"))).fillna(0).mul(100).round(1))
+        display["automatic_count"] = display.apply(
+            lambda row: f"{int(row['automatic_count']):,} ({int(row['batch_count']):,})", axis=1,
+        )
         display = display[["press", *count_labels, "완료율"]].rename(columns={"press": "언론사", **count_labels})
         header_background = (
             st.get_option("theme.dataframeHeaderBackgroundColor")
@@ -172,6 +179,7 @@ def render_review_statistics(data):
         }.items():
             styled_display = styled_display.set_properties(subset=[column], **{"color": color})
         st.dataframe(styled_display, width="stretch", hide_index=True, height=(len(display) + 1) * 35 + 3,
+                     alt="언론사별 자동수정 및 중복 제거한 전체 검수 현황",
                      column_config={"완료율": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")})
 
     with tab2:
@@ -181,9 +189,13 @@ def render_review_statistics(data):
         #---------------------------------------------------------------------------------------------------------
         for row in summary.itertuples(index=False):
             values = methods.loc[methods["press"] == row.press].set_index("review_method")
-            values = values[["assigned_count", "target_count", "completed_count"]].reindex(METHOD_ORDER, fill_value=0)
+            values = values[["assigned_count", "target_count", "completed_count"]].reindex(
+                ["자동수정(미완료)", "휴먼검수", "LLM검수"], fill_value=0,
+            )
+            values.loc["자동수정(미완료)", ["assigned_count", "target_count"]] = row.automatic_pending_count
             llm_target_count = int(values.loc["LLM검수", "assigned_count"])
             values["룰검출대상"] = values["assigned_count"]
+            values.loc["자동수정(미완료)", "룰검출대상"] = 0
             values.loc["LLM검수", "룰검출대상"] = row.rule_count
             values["LLM검수대상"] = 0
             values.loc["LLM검수", "LLM검수대상"] = llm_target_count
@@ -192,7 +204,7 @@ def render_review_statistics(data):
             with st.expander(f"{row.press} · 원본 {row.original_count:,}기사 · 전체검수대상 {row.target_count:,}기사 · 전체검수비율: {target_ratio:.1f}%"):
                 values["미완료 기사"] = values["target_count"] - values["completed_count"]
                 values["완료율"] = values["completed_count"].div(values["target_count"].replace(0, float("nan"))).fillna(0).mul(100)
-                values.index = values.index.map(METHOD_DISPLAY_NAMES).rename("검수방식")
+                values.index = values.index.map(lambda method: METHOD_DISPLAY_NAMES.get(method, method)).rename("검수방식")
                 method_display = values[[
                     "룰검출대상", "LLM검수대상", "target_count", "completed_count", "미완료 기사", "완료율",
                 ]].reset_index().rename(columns={
@@ -205,7 +217,7 @@ def render_review_statistics(data):
                 ).set_properties(
                     subset=["미완료 기사"], **{"color": "#c2410c"},
                 )
-                st.dataframe(styled_methods, width="stretch", hide_index=True, column_config={
+                st.dataframe(styled_methods, width="stretch", hide_index=True, alt=f"{row.press} 검수방식별 현황", column_config={
                     "완료율": st.column_config.ProgressColumn(min_value=0, max_value=100, format="%.1f%%")
                 })
 

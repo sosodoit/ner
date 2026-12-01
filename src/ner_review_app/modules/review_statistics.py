@@ -124,6 +124,14 @@ def load_review_data():
                    BOOL_AND(a.review_status IS NOT DISTINCT FROM '완료') AS completed
             FROM latest_added_sentences a
             GROUP BY a.press, a.doc_id
+        ), nonbatch_articles AS (
+            SELECT press, doc_id,
+                   BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
+            FROM target_sentences WHERE review_method <> '일괄처리'
+            GROUP BY press, doc_id
+        ), batch_articles AS (
+            SELECT DISTINCT press, doc_id FROM review_sentences
+            WHERE review_method = '일괄처리'
         )
         SELECT o.press, COUNT(*) AS original_count,
                COUNT(t.doc_id) AS target_count,
@@ -137,10 +145,20 @@ def load_review_data():
                ) AS postprocess_incomplete_count,
                COUNT(*) FILTER (
                    WHERE t.doc_id IS NULL AND a.doc_id IS NULL
-               ) AS unregistered_result_count
+               ) AS unregistered_result_count,
+               COUNT(*) FILTER (WHERE a.completed OR b.doc_id IS NOT NULL) AS automatic_count,
+               COUNT(*) FILTER (WHERE a.doc_id IS NOT NULL AND NOT a.completed) AS automatic_pending_count,
+               COUNT(*) FILTER (
+                   WHERE n.doc_id IS NOT NULL OR (a.doc_id IS NOT NULL AND NOT a.completed)
+               ) AS display_target_count,
+               COUNT(*) FILTER (
+                   WHERE n.completed AND (a.doc_id IS NULL OR a.completed)
+               ) AS display_completed_count
         FROM original_articles o
         LEFT JOIN target_articles t USING (press, doc_id)
         LEFT JOIN postprocessed_articles a USING (press, doc_id)
+        LEFT JOIN nonbatch_articles n USING (press, doc_id)
+        LEFT JOIN batch_articles b USING (press, doc_id)
         GROUP BY o.press ORDER BY o.press
     """
 
@@ -188,9 +206,25 @@ def load_review_data():
         summary[column] = counts
     summary = summary.fillna(0).astype("int64")
     summary["incomplete_count"] = summary["target_count"] - summary["completed_count"]
+    # 기존 대상·샘플 경계는 보존하고 관리자 화면에만 별도 집계 적용
+    dashboard_summary = summary.copy()
+    display_counts = sample_summary.set_index("press")
+    for column in ("automatic_count", "automatic_pending_count"):
+        dashboard_summary[column] = display_counts[column]
+    dashboard_summary["target_count"] = display_counts["display_target_count"]
+    dashboard_summary["completed_count"] = display_counts["display_completed_count"]
+    dashboard_summary = dashboard_summary.fillna(0).astype("int64")
+    dashboard_summary["incomplete_count"] = dashboard_summary["target_count"] - dashboard_summary["completed_count"]
+    if not (
+        (dashboard_summary["completed_count"] <= dashboard_summary["target_count"])
+        & (dashboard_summary["target_count"] <= dashboard_summary["original_count"])
+        & (dashboard_summary["automatic_pending_count"] <= dashboard_summary["target_count"])
+    ).all():
+        raise ValueError("표시용 검수대상·완료·자동수정 미완료 기사 수가 올바르지 않습니다.")
     return {
         "summary": summary.sort_index().reset_index(), "methods": methods,
         "assignments": assignments, "sample_summary": sample_summary,
+        "dashboard_summary": dashboard_summary.sort_index().reset_index(),
     }
 
 

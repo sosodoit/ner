@@ -2331,9 +2331,9 @@ else:
         display_grouped = grouped
         selected_sentence_keys = docs[selected_doc_key]
 
-    if completion_status != "전체" and (
-        selected_review_method == "휴먼검수"
-        or selected_review_method == HUMAN_REVIEW_METHOD and not show_full_article
+    # 전체 기사보기에서는 상태 필터를 건너뛰고 기존 필터 선택값은 유지
+    if not show_full_article and completion_status != "전체" and (
+        selected_review_method in ("휴먼검수", HUMAN_REVIEW_METHOD)
     ):
         selected_sentence_keys = [
             key for key in selected_sentence_keys
