@@ -15,7 +15,7 @@ from types import MappingProxyType
 import streamlit as st
 
 from src.ner_review.response_input import ENTITY_PATTERN
-from src.data_processing.prepare.tagged_text import spans
+from src.data_processing.prepare.tagged_text import plain, spans
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -218,17 +218,62 @@ def _reason_target_label(reason, record):
     return "개체명 문장 확인"
 
 
+def _reason_position(reason, sentence):
+    """본문과 일치하는 선택적 위치만 반환. 과거·잘못된 위치는 미지정 처리."""
+    position = reason.get("position")
+    target = reason.get("target")
+    if not isinstance(position, dict) or not target:
+        return None
+    start, end = position.get("start"), position.get("end")
+    if (type(start) is int and type(end) is int
+            and 0 <= start < end <= len(sentence) and sentence[start:end] == target):
+        return start, end
+    return None
+
+
+def _display_reasons(record):
+    """위치가 같거나 단일 출현인 대상만 수정·보류·유지 순으로 선택."""
+    sentence = plain(record["source_form"])
+    priority = {"change": 0, "hold": 1, "keep": 2}
+    selected = {}
+    keys = []
+    for index, reason in enumerate(record["reasons"]):
+        target = reason.get("target")
+        position = _reason_position(reason, sentence)
+        if position is None and target and sentence.count(target) == 1:
+            start = sentence.index(target)
+            position = start, start + len(target)
+        key = (target, *position) if position is not None else None
+        keys.append(key)
+        if key is None:
+            continue
+        previous = selected.get(key)
+        if previous is None or priority[reason["kind"]] < priority[record["reasons"][previous]["kind"]]:
+            selected[key] = index
+    return [
+        reason for index, reason in enumerate(record["reasons"])
+        if keys[index] is None or selected[keys[index]] == index
+    ]
+
+
 def _render_reason_record(record, item, current_form):
     with st.chat_message("분석지침기반으로 확인한 정보를 알려드릴게요.", avatar=":material/smart_toy:"):
         st.caption("분석지침기반으로 확인한 정보를 알려드릴게요.")
         when = record["_decided_at"].astimezone(KOREA_TIME).strftime("%Y-%m-%d %H:%M:%S")
-        st.caption(f"{when} · 문장 전체 결과: {RESULT_LABELS[record['result']]}")
+        st.caption(f"{when} · {RESULT_LABELS[record['result']]}")
         references = dict.fromkeys(
             ref["locator"]
             for reason in record["reasons"] for ref in reason["rule_refs"]
         )
-        for reason in record["reasons"]:
-            st.caption(f"{KIND_LABELS[reason['kind']]} · {_reason_target_label(reason, record)}")
+        for reason in _display_reasons(record):
+            label = f"{KIND_LABELS[reason['kind']]} · {_reason_target_label(reason, record)}"
+            sentence = plain(record["source_form"])
+            position = _reason_position(reason, sentence)
+            if position is not None:
+                start, end = position
+                occurrence = sentence[:start].count(reason["target"]) + 1
+                label += f" · {occurrence}번째 출현 · 원문 {start + 1}~{end}번째 문자"
+            st.caption(label)
             st.text(reason["text"])
         if references:
             st.caption("검수 근거")

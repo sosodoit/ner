@@ -121,13 +121,13 @@ def save_added_review(row, modified_form, status, reviewer, *, allow_insert=Fals
                 UPDATE public.ner_human_review_add a
                 SET modified_form = %s, review_status = %s,
                     is_modified = (%s IS DISTINCT FROM COALESCE(original_form, '')),
-                    assignee = CASE WHEN %s IN ('김소희','김주영') THEN a.assignee ELSE %s END,
+                    assignee = CASE WHEN %s IN ('김소희','김주영','정유민') THEN a.assignee ELSE %s END,
                     updated_at = CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP ELSE NULL END,
                     change_log = COALESCE(change_log, '[]'::jsonb) || jsonb_build_array(
                         %s::jsonb || jsonb_build_object('시각', now(), '이전값', to_jsonb(a) - 'change_log'))
                 WHERE data_version = %s AND press = %s AND doc_id = %s AND sentence_id = %s
                   AND xmin::text = %s
-                  AND %s IN (a.assignee, '김소희', '김주영')
+                  AND %s IN (a.assignee, '김소희', '김주영', '정유민')
                 RETURNING xmin::text AS row_version
             """, (modified_form, status, modified_form, reviewer, reviewer, status, history, row["data_version"],
                   row["press"], row["doc_id"], row["sentence_id"], row["row_version"], reviewer)).fetchone()
