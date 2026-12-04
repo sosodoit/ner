@@ -5,6 +5,8 @@
 # * 설명: 전체 원문에 완료 결과 반영, 진행 상태 표시, 관리자 수정
 # ***************************************************
 import re
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, visible_version_sql, scoped_review_sql
+from src.ner_review_app.modules.source_access import require_source_access
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.reviewer_auth import is_review_admin
 from src.ner_review_app.modules.review_snapshot import save_human_review
@@ -44,7 +46,7 @@ def review_name(row):
 
 def resolve_sentence(source, reviews, snapshot):
     valid = [r for r in reviews if r['original_form']==source['form']
-             and (r['storage']=='human' or r['data_version']==source['data_version'])]
+             and source_version(r['data_version'])==source['data_version']]
     completed = [r for r in valid if r['review_status']=='완료']
     final = max(completed,key=result_key) if completed else None
     final_form = (final['modified_form'] if final['is_modified'] and final['modified_form'] is not None
@@ -71,19 +73,22 @@ def resolve_sentence(source, reviews, snapshot):
                 edit_row=target,review_snapshot=snapshot,editable=not blocked)
 
 
-def load_article_view(press, doc_id, sentence_id=None):
+def load_article_view(press, doc_id, sentence_id=None, selected_source=VISIBLE_SOURCE_VERSION):
+    require_source_access(selected_source)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
         documents = conn.execute('''SELECT d.*,d.xmin::text AS row_version FROM public.ner_documents d
-            WHERE publisher=%s AND doc_id=%s ORDER BY data_version,sentence_id''',(press,doc_id)).fetchall()
+            WHERE publisher=%s AND doc_id=%s AND data_version=%s ORDER BY sentence_id''',(press,doc_id,selected_source)).fetchall()
         if not documents:
             return []
         reviews = []
         for storage,table in [('human','ner_human_review'),('add','ner_human_review_add')]:
             rows = conn.execute(f'''SELECT data_version,press,doc_id,sentence_id,original_form,modified_form,
                 review_method,review_status,is_modified,assignee,updated_at,xmin::text AS row_version
-                FROM public.{table} WHERE press=%s AND doc_id=%s''',(press,doc_id)).fetchall()
+                FROM public.{table} WHERE press=%s AND doc_id=%s AND {scoped_review_sql(visible_version_sql('data_version'), selected_source)}''',(press,doc_id)).fetchall()
             reviews.extend(dict(r,storage=storage) for r in rows)
+        if selected_source != VISIBLE_SOURCE_VERSION:
+            reviews = []  # 이번 공개 범위는 원본·룰 조회만
     snapshots, by_sentence = {}, {}
     for storage,rows in [('documents',documents),('human',[r for r in reviews if r['storage']=='human']),
                          ('add',[r for r in reviews if r['storage']=='add'])]:
@@ -98,6 +103,8 @@ def load_article_view(press, doc_id, sentence_id=None):
         if source['data_version']!=latest_version or sentence_id is not None and source['sentence_id']!=sentence_id:
             continue
         result.append(resolve_sentence(source,by_sentence.get(source['sentence_id'],[]),snapshots[source['sentence_id']]))
+        if selected_source != VISIBLE_SOURCE_VERSION:
+            result[-1]['editable'] = False
     result.sort(key=lambda row: tuple(
         (0,int(part)) if part.isdigit() else (1,part)
         for part in row['sentence_id'].split('.')
@@ -106,6 +113,8 @@ def load_article_view(press, doc_id, sentence_id=None):
 
 
 def save_article_sentence(row, form, reviewer, no_issue=False):
+    if row.get('data_version') != VISIBLE_SOURCE_VERSION:
+        raise PermissionError('리뷰데이터1차는 조회 전용입니다.')
     if not is_review_admin(reviewer):
         raise ValueError('기사조회 전체 편집 권한이 없습니다.')
     if not row['editable']:

@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ner_documents (
     -- 적재 정보
     load_dt DATE DEFAULT CURRENT_DATE,
 
-    PRIMARY KEY (doc_id, sentence_id)
+    PRIMARY KEY (data_version, doc_id, sentence_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ner_documents_publisher

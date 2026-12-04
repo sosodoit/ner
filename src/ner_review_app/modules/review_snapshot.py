@@ -5,32 +5,38 @@
 # * 설명: 원본·두 검수 테이블의 버전을 함께 검사하고 실제 수정자 기록
 # ***************************************************
 import json
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, source_version_sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.reviewer_auth import is_review_admin, REVIEW_ADMINS
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
 
 
-def snapshot_expression(press, doc_id, sentence_id):
+def snapshot_expression(press, doc_id, sentence_id, source_sql=None):
     """호출부의 고정 SQL 컬럼명을 받아 현재 문장의 버전 객체를 구성한다."""
+    source_sql = source_sql or repr(VISIBLE_SOURCE_VERSION)
     parts = []
     for name, table, publisher in [('documents','ner_documents','publisher'),
                                    ('human','ner_human_review','press'),('add','ner_human_review_add','press')]:
         parts.append(f"'{name}', (SELECT COALESCE(jsonb_object_agg(t.data_version::text,t.xmin::text),'{{}}'::jsonb)"
                      f' FROM public.{table} t WHERE t.{publisher}={press} AND t.doc_id={doc_id}'
-                     f' AND t.sentence_id={sentence_id})')
+                     f' AND t.sentence_id={sentence_id} AND {source_version_sql("t.data_version")}={source_sql})')
     return 'jsonb_build_object(' + ','.join(parts) + ')'
 
 
 def lock_and_check(conn, row, storage):
     conn.execute("SET LOCAL lock_timeout='2s'")
-    identity = [row['press'],row['doc_id'],row['sentence_id']]
+    source = source_version(row['data_version'])
+    if row.get('source_data_version') not in (None, source):
+        raise ValueError('원본 버전과 검수 실행 버전이 일치하지 않습니다.')
+    identity = [row['press'],row['doc_id'],row['sentence_id'],source]
     conn.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s,0))',(json.dumps(identity,ensure_ascii=False),))
     current = {}
     for name,table,publisher,lock in [('documents','ner_documents','publisher','SHARE'),
             ('human','ner_human_review','press','UPDATE'),('add','ner_human_review_add','press','UPDATE')]:
         rows = conn.execute(f'''SELECT data_version,xmin::text AS row_version FROM public.{table}
-            WHERE {publisher}=%s AND doc_id=%s AND sentence_id=%s ORDER BY data_version FOR {lock}''',identity).fetchall()
+            WHERE {publisher}=%s AND doc_id=%s AND sentence_id=%s
+              AND {source_version_sql('data_version')}=%s ORDER BY data_version FOR {lock}''',identity).fetchall()
         current[name] = {str(r['data_version']):r['row_version'] for r in rows}
     expected = row.get('review_snapshot')
     if expected is not None and expected != current:
@@ -50,7 +56,7 @@ def advance_snapshot(row, snapshot, storage, version):
 
 def invalidate_sentence(row, reviewer):
     for owner in {row.get('assignee'),reviewer,*REVIEW_ADMINS}:
-        invalidate_review_rows(row['press'],owner,[row['doc_id']])
+        invalidate_review_rows(row['press'],owner,[row['doc_id']], source_version=source_version(row['data_version']))
     load_review_data.clear()
     load_method_data.clear()
 
@@ -62,7 +68,7 @@ def save_human_review(row, form, status, reviewer, *, operation='휴먼검수 �
         snapshot = lock_and_check(conn,row,'human')
         version = snapshot['human'].get(str(row['data_version']))
         source = conn.execute('''SELECT 1 FROM public.ner_documents WHERE publisher=%s AND doc_id=%s
-            AND sentence_id=%s AND form=%s LIMIT 1''',(row['press'],row['doc_id'],row['sentence_id'],row['original_form'])).fetchone()
+            AND sentence_id=%s AND form=%s AND data_version=%s LIMIT 1''',(row['press'],row['doc_id'],row['sentence_id'],row['original_form'],source_version(row['data_version']))).fetchone()
         if not source:
             raise ValueError('현재 원문과 일치하지 않아 저장할 수 없습니다. 최신 내용을 확인하세요.')
         history = json.dumps({'작업':operation,'작업자':reviewer,'검수문':form,'이후상태':status},ensure_ascii=False)

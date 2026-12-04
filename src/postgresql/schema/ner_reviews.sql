@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS ner_reviews (
     -- 실행 및 주요 식별 정보
     run_id TEXT NOT NULL,
+    source_data_version TEXT NOT NULL,
     doc_id TEXT NOT NULL,
     sentence_id TEXT NOT NULL,
     entity_id TEXT,
@@ -31,8 +32,8 @@ CREATE TABLE IF NOT EXISTS ner_reviews (
     FOREIGN KEY (run_id)
         REFERENCES ner_runs (run_id),
 
-    FOREIGN KEY (doc_id, sentence_id)
-        REFERENCES ner_documents (doc_id, sentence_id)
+    FOREIGN KEY (source_data_version, doc_id, sentence_id)
+        REFERENCES ner_documents (data_version, doc_id, sentence_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ner_reviews_run_id

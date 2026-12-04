@@ -110,3 +110,12 @@ CREATE INDEX IF NOT EXISTS idx_ner_rule_results_3_data_version
 
 CREATE INDEX IF NOT EXISTS idx_ner_rule_results_3_doc_sentence
     ON ner_rule_results_3 (doc_id, sentence_id);
+
+-- 새 실행에만 값을 채우는 분류 정보. 기존 행/제약조건은 유지한다.
+ALTER TABLE ner_rule_results_3
+    ADD COLUMN IF NOT EXISTS source_data_version TEXT,
+    ADD COLUMN IF NOT EXISTS publisher TEXT,
+    ADD COLUMN IF NOT EXISTS is_martial_article BOOLEAN,
+    ADD COLUMN IF NOT EXISTS has_active_rule BOOLEAN,
+    ADD COLUMN IF NOT EXISTS review_candidate BOOLEAN,
+    ADD COLUMN IF NOT EXISTS review_method TEXT;

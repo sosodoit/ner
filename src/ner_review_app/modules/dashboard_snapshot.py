@@ -5,6 +5,8 @@
 # * 설명: 검증 완료된 동일 시점의 집계 조회와 정합성 검사
 # ***************************************************
 from numbers import Integral
+from src.config.source_versions import VISIBLE_SOURCE_VERSION
+from src.ner_review_app.modules.source_access import require_source_access
 from pathlib import Path
 import subprocess
 import sys
@@ -31,8 +33,9 @@ def dashboard_refresh_pending():
         return process is not None and process.poll() is None
 
 
-def request_dashboard_refresh():
+def request_dashboard_refresh(source_version=VISIBLE_SOURCE_VERSION):
     """같은 앱의 중복 요청과 DB 집계 잠금을 확인한 뒤 창 없이 별도 프로세스를 시작한다."""
+    require_source_access(source_version)
     lock, state = _refresh_process()
     with lock:
         process = state['process']
@@ -53,7 +56,7 @@ def request_dashboard_refresh():
         if not executable.is_file():
             raise FileNotFoundError('백그라운드 집계용 Python 실행 파일이 없습니다.')
         state['process'] = subprocess.Popen(
-            [str(executable), '-X', 'utf8', '-m', 'src.postgresql.insert.ner_review_dashboard_snapshot', '--refresh'],
+            [str(executable), '-X', 'utf8', '-m', 'src.postgresql.insert.ner_review_dashboard_snapshot', '--refresh', '--source-version', source_version],
             cwd=Path(__file__).resolve().parents[3], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -61,17 +64,19 @@ def request_dashboard_refresh():
     return True
 
 
-def load_dashboard_refresh_state():
+def load_dashboard_refresh_state(source_version=VISIBLE_SOURCE_VERSION):
     """화면이 열려 있는 동안 최신 집계번호와 실행 상태만 가볍게 확인한다."""
+    require_source_access(source_version)
     with get_postgre_connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')
         connection.execute("SET LOCAL statement_timeout='3s'")
         row = connection.execute("""SELECT
             (SELECT s.snapshot_id FROM public.ner_review_dashboard_snapshot s
              JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
-             WHERE s.schema_version=1 AND l.status='succeeded' ORDER BY s.snapshot_id DESC LIMIT 1),
+             WHERE s.schema_version=1 AND l.status='succeeded'
+              AND s.verification->>'source_data_version'=%s ORDER BY s.snapshot_id DESC LIMIT 1),
             (SELECT status FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1)
-        """).fetchone()
+        """, (source_version,)).fetchone()
     return {'snapshot_id': row[0], 'status': row[1]}
 
 
@@ -100,8 +105,8 @@ DATA_COLUMNS = {
 }
 
 
-@st.cache_data(ttl=15, max_entries=1, show_spinner=False)
-def load_dashboard_snapshot():
+@st.cache_data(ttl=15, max_entries=4, show_spinner=False)
+def _load_dashboard_snapshot(source_version):
     """정상 완료된 한 스냅샷의 모든 표를 함께 조회한다. 원천 집계는 실행하지 않는다."""
     with get_postgre_connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')
@@ -111,7 +116,8 @@ def load_dashboard_snapshot():
             FROM public.ner_review_dashboard_snapshot s
             JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
             WHERE s.schema_version=1 AND l.status='succeeded'
-            ORDER BY s.snapshot_id DESC LIMIT 1""").fetchone()
+              AND s.verification->>'source_data_version'=%s
+            ORDER BY s.snapshot_id DESC LIMIT 1""", (source_version,)).fetchone()
     if row is None:
         raise ValueError('사용 가능한 검수현황 집계가 없습니다. 초기 집계가 필요합니다.')
     snapshot_id, source_as_of, completed_at, payload, verification, refresh_status = row
@@ -129,8 +135,17 @@ def load_dashboard_snapshot():
     data['snapshot'] = {
         'snapshot_id': snapshot_id, 'source_as_of': source_as_of,
         'completed_at': completed_at, 'refresh_status': refresh_status,
+        'source_data_version': source_version,
     }
     return data
+
+
+def load_dashboard_snapshot(source_version=VISIBLE_SOURCE_VERSION):
+    require_source_access(source_version)
+    return _load_dashboard_snapshot(source_version)
+
+
+load_dashboard_snapshot.clear = _load_dashboard_snapshot.clear
 
 
 def validate_snapshot(data):

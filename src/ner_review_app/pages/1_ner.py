@@ -6,6 +6,7 @@
 import re
 import html
 import hashlib
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version_sql, visible_version_sql
 import streamlit as st
 
 #---------------------------------------------------------------------------------------------------------
@@ -500,10 +501,10 @@ def submit_review_sentence(item, reviewer, method, modified_key, no_issue, posit
 def fetch_press_versions():
     with get_postgre_connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT DISTINCT press, data_version
             FROM public.ner_human_review
-            WHERE press IS NOT NULL
+            WHERE {visible_version_sql('data_version')} AND press IS NOT NULL
               AND data_version IS NOT NULL
             ORDER BY press, data_version
             """
@@ -911,6 +912,7 @@ def fetch_review_details(
     query = f"""
         WITH {scope_ctes}
         SELECT s.*, h.original_form, h.modified_form, h.is_modified,
+               {source_version_sql('s.data_version')} AS source_data_version,
                h.xmin::text AS human_row_version,
                {snapshot_expression('s.press','s.doc_id','s.sentence_id')} AS review_snapshot,
                h.change_log -> -1 AS last_change,
@@ -1086,6 +1088,7 @@ def fetch_article_sentences(
         FROM target
         JOIN public.ner_documents AS n
           ON n.doc_id = target.doc_id AND n.publisher = target.press
+         AND n.data_version = {source_version_sql('target.data_version')}
         LEFT JOIN public.ner_human_review AS h
           ON h.data_version = target.data_version
          AND h.press = target.press

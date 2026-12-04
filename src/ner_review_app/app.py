@@ -16,6 +16,9 @@ st.set_page_config(
     layout="wide",
 )
 
+from src.ner_review_app.modules.source_access import render_source_selector
+active_source = render_source_selector()
+
 # 첫 화면
 def home():
     st.markdown("**NER 검수 시작하기**")
@@ -128,7 +131,10 @@ if st.session_state.pop("logout_requested", False):
 # 사이드바 - 모든 화면의 공통 담당자 표시 및 로그아웃
 #---------------------------------------------------------------------------------------------------------
 account_area = st.sidebar.empty()
-navigation.run()
+if active_source != 'all_pass_ner_tagged_5' and navigation.title not in ('홈','검수현황','기사조회'):
+    st.info('리뷰데이터1차는 현재 검수현황·기사조회에서 원본과 룰 조회만 지원합니다. 다른 검수는 올패스데이터로 전환하세요.')
+else:
+    navigation.run()
 assignee = st.session_state.get("authenticated_assignee")
 if assignee:
     with account_area.container():

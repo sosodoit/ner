@@ -4,6 +4,7 @@
 # * 설명: NER 검토 결과 Parquet의 테이블 생성, 삭제, 적재
 # ***************************************************
 import argparse
+from src.config.source_versions import source_version
 import pandas as pd
 from pathlib import Path
 from src.config import get_postgre_connect
@@ -65,9 +66,23 @@ def insert_ner_reviews(input_path, run_id=None):
     if not rows:
         return 0
 
-    placeholders = ", ".join(["%s"] * len(COLUMNS))
+    insert_columns = list(COLUMNS)
+    with get_postgre_connect() as connection:
+        source_ready = connection.execute("""SELECT EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid='ner_reviews'::regclass
+            AND attname='source_data_version' AND NOT attisdropped)""").fetchone()[0]
+        if source_ready:
+            run_ids = sorted({row[0] for row in rows})
+            run_versions = dict(connection.execute(
+                'SELECT run_id,data_version FROM ner_runs WHERE run_id=ANY(%s)', (run_ids,)).fetchall())
+            missing = set(run_ids) - run_versions.keys()
+            if missing:
+                raise ValueError('원본 연결을 확인할 실행 정보가 없습니다.')
+            rows = [(*row, source_version(run_versions[row[0]])) for row in rows]
+            insert_columns.append('source_data_version')
+    placeholders = ", ".join(["%s"] * len(insert_columns))
     insert_sql = f"""
-        INSERT INTO ner_reviews ({', '.join(COLUMNS)})
+        INSERT INTO ner_reviews ({', '.join(insert_columns)})
         VALUES ({placeholders})
         ON CONFLICT (run_id, doc_id, sentence_id, entity_id) DO UPDATE SET
             target_span = EXCLUDED.target_span,

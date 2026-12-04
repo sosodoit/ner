@@ -4,6 +4,7 @@
 # * 작성일: 2026-12-01
 # * 설명: 저장 출처를 유지한 일괄처리·추가검수 통합 조회
 # ***************************************************
+from src.config.source_versions import visible_version_sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data
@@ -11,18 +12,18 @@ from src.ner_review_app.modules.review_snapshot import snapshot_expression, save
 from src.ner_review_app.modules.article_reviews import load_article_view
 
 
-VALIDATION_CTE = """
+VALIDATION_CTE = f"""
     WITH validation AS (
         SELECT 'batch'::text AS storage, h.data_version, h.press, h.doc_id, h.sentence_id,
                h.original_form, h.modified_form, h.review_status, h.is_modified,
                h.assignee, h.change_log, h.xmin::text AS row_version
         FROM public.ner_human_review h
-        WHERE h.review_method = '일괄처리' AND %s IN (h.assignee, '김소희', '김주영')
+        WHERE {visible_version_sql('h.data_version')} AND h.review_method = '일괄처리' AND %s IN (h.assignee, '김소희', '김주영')
         UNION ALL
         SELECT 'add'::text AS storage, a.data_version, a.press, a.doc_id, a.sentence_id,
                a.original_form, a.modified_form, a.review_status, a.is_modified,
                a.assignee, a.change_log, a.xmin::text AS row_version
-        FROM public.ner_human_review_add a WHERE %s IN (a.assignee, '김소희', '김주영')
+        FROM public.ner_human_review_add a WHERE {visible_version_sql('a.data_version')} AND %s IN (a.assignee, '김소희', '김주영')
     )
 """
 
@@ -54,7 +55,7 @@ def load_validation_articles(reviewer, press, version, storage, status, search, 
               AND (%s::text IS NULL OR storage = %s)
             GROUP BY doc_id
             HAVING (%s = '' OR BOOL_OR(doc_id ILIKE %s OR sentence_id ILIKE %s)
-                    OR EXISTS (SELECT 1 FROM public.ner_documents n
+                    OR EXISTS (SELECT 1 FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') n
                         WHERE n.publisher=%s AND n.doc_id=validation.doc_id AND n.sentence_id ILIKE %s))
                AND (%s = '전체' OR BOOL_AND(review_status IS NOT DISTINCT FROM '완료') = (%s = '완료')
                     OR doc_id = %s)
@@ -75,12 +76,12 @@ def load_validation_sentences(reviewer, press, doc_id, version, storage, sentenc
         snapshot_sql = snapshot_expression('v.press','v.doc_id','v.sentence_id')
         return conn.execute(query + f'''
             SELECT v.*, {snapshot_sql} AS review_snapshot, v.change_log -> -1 AS last_change,
-                   EXISTS (SELECT 1 FROM public.ner_documents n
+                   EXISTS (SELECT 1 FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') n
                        WHERE n.publisher=v.press AND n.doc_id=v.doc_id AND n.sentence_id=v.sentence_id
                          AND n.data_version=v.data_version AND n.form=v.original_form) AS is_source_version,
-                   (SELECT to_jsonb(r) FROM public.ner_rule_results_3 r
+                   (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)->>'entity_id') FROM public.ner_rule_results_3 r
                     WHERE r.data_version=v.data_version AND r.doc_id=v.doc_id
-                      AND r.sentence_id=v.sentence_id LIMIT 1) AS rule_info
+                      AND r.sentence_id=v.sentence_id) AS rule_info
             FROM validation v
             WHERE press=%s AND doc_id=%s AND (%s::text IS NULL OR data_version=%s)
               AND (%s::text IS NULL OR storage=%s)

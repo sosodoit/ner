@@ -23,6 +23,7 @@ from src.ner_review_app.modules.entity_catalog import (
     load_locations,
     prepare_catalog,
 )
+from src.config.source_versions import visible_version_sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.entity_refresh_jobs import load_pending_summary, refresh_press
 
@@ -54,12 +55,14 @@ def load_review_presses():
         with conn.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             rows = cursor.execute(
-                """
+                f"""
                 SELECT DISTINCT press FROM public.ner_human_review
-                WHERE review_status = '완료' AND is_modified
+                WHERE {visible_version_sql('data_version')}
+                  AND review_status = '완료' AND is_modified
                 UNION
                 SELECT DISTINCT press FROM public.ner_human_review_add
-                WHERE review_status = '완료' AND is_modified
+                WHERE {visible_version_sql('data_version')}
+                  AND review_status = '완료' AND is_modified
                 ORDER BY press
                 """
             ).fetchall()

@@ -5,6 +5,7 @@
 # * 설명: 추가 검수의 버전별 작업 목록과 문장별 검수 결과 저장
 # ***************************************************
 import json
+from src.config.source_versions import visible_version_sql
 import streamlit as st
 
 from src.ner_review_app.modules.postgredb import get_postgre_connect
@@ -18,16 +19,17 @@ def load_added_review_scopes():
     """수정 여부·담당자·원본 기사 존재 여부와 무관하게 모든 추가검수 범위 조회."""
     with get_postgre_connect() as conn:
         conn.execute("SET TRANSACTION READ ONLY")
-        return conn.execute("""
+        return conn.execute(f"""
             SELECT press, data_version, COUNT(*) AS sentence_count,
                    COUNT(*) FILTER (WHERE review_status IS DISTINCT FROM '완료') AS pending_count
             FROM public.ner_human_review_add
+            WHERE {visible_version_sql('data_version')}
             GROUP BY press, data_version ORDER BY press, data_version DESC
         """).fetchall()
 
 
 def load_added_review_articles(press, version, status, search, after="", retained_doc_id=None):
-    conditions = ["press = %s"]
+    conditions = ["press = %s", visible_version_sql("data_version")]
     params = [press]
     if version is not None:
         conditions.append("data_version = %s")
@@ -70,7 +72,7 @@ def load_added_review_sentences(press, doc_id, version=None):
                            WHERE n.publisher=a.press AND n.doc_id=a.doc_id AND n.sentence_id=a.sentence_id
                              AND n.data_version=a.data_version AND n.form=a.original_form) AS is_source_version
             FROM public.ner_human_review_add a
-            WHERE a.press = %s AND a.doc_id = %s {version_condition}
+            WHERE a.press = %s AND a.doc_id = %s {version_condition} AND {visible_version_sql('a.data_version')}
             ORDER BY a.data_version DESC, a.sentence_id
         """, params).fetchall()
 

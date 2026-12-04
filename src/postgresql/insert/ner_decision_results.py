@@ -66,15 +66,19 @@ def make_decision_df(input_path):
         lambda x: get_probability(x, True)
     )
 
+    new_policy = df.get("response_gate", pd.Series(None, index=df.index)).apply(lambda value: isinstance(value, dict))
+    if new_policy.any():
+        # 대분류 오류뿐 아니라 오태깅/범위 오류 확률도 누락 없이 전달
+        df.loc[new_policy, "tagging_error_probability"] = df.loc[new_policy, "tagging_error_probabilities"].apply(
+            lambda values: sum(get_probability(values, choice) for choice in ["wrong_major_tag", "other_tagging_error"]))
+
     # 결측값 검증
-    assert df[
-        [
+    assert df.loc[~new_policy, [
             "tagging_error_probability",
             "tagging_error_confidence",
             "tagging_merge_probability",
             "tagging_merge_confidence",
-        ]
-    ].notna().all().all(), "Decision 결과 결측값 존재"
+    ]].notna().all().all(), "Decision 결과 결측값 존재"
 
     # 태그오류 의심 수준
     df["tagging_error_result"] = np.select(
@@ -100,6 +104,13 @@ def make_decision_df(input_path):
         default="약한 의심",
     )
 
+    # 새 선별 정책의 플래그를 그대로 사용. 기존 파일과 혼합돼도 이전 행은 유지.
+    for index in df.index[new_policy]:
+        gate = df.at[index, "response_gate"]
+        df.at[index, "review_candidate"] = bool(gate["review_candidate"])
+        if bool(df.at[index, "tagging_error_is_error"]):
+            df.at[index, "tagging_error_result"] = "강한 의심"
+
     # 최종 컬럼 선택
     columns = [
         # 매핑 키
@@ -122,7 +133,8 @@ def make_decision_df(input_path):
         # Response 대상
         "review_candidate",
     ]
-    return df[columns].copy()
+    output = df[columns].astype(object)
+    return output.where(pd.notna(output), None)
 
 
 def insert_ner_decision_results(input_path, limit=None, offset=0, chunk_size=1000):

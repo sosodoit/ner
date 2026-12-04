@@ -1,6 +1,7 @@
 CREATE TABLE IF NOT EXISTS ner_rule_results (
     -- 주요 식별 정보
     data_version TEXT NOT NULL,
+    source_data_version TEXT NOT NULL,
     doc_id TEXT NOT NULL,
     sentence_id TEXT NOT NULL,
     entity_id TEXT,
@@ -24,8 +25,8 @@ CREATE TABLE IF NOT EXISTS ner_rule_results (
         ),
 
     -- 실행 및 원문 데이터 연결
-    FOREIGN KEY (doc_id, sentence_id)
-        REFERENCES ner_documents (doc_id, sentence_id)
+    FOREIGN KEY (source_data_version, doc_id, sentence_id)
+        REFERENCES ner_documents (data_version, doc_id, sentence_id)
 );
 
 CREATE INDEX IF NOT EXISTS idx_ner_rule_results_data_version

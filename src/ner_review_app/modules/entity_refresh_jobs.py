@@ -5,6 +5,7 @@
 # * 설명: 대기 현황, 기사별 커밋, 단일 실행 및 DB 응답 기반 속도 조절
 # ***************************************************
 import json
+from src.config.source_versions import visible_version_sql
 import time
 import streamlit as st
 from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure
@@ -17,20 +18,20 @@ JOB_LOCK = 'ner_entity_catalog_refresh_job'
 RETRY_ERRORS = (DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure)
 
 # 담당자는 개체명에 영향을 주지 않으므로 원천 비교에서 제외한다.
-CHANGES_SQL = """
+CHANGES_SQL = f"""
     changes AS (
         SELECT press,doc_id,sentence_id,updated_at,
                jsonb_build_array('human',data_version,sentence_id)::text AS state_key,
                md5(jsonb_build_array(original_form,modified_form,updated_at)::text) AS state_value
         FROM public.ner_human_review
-        WHERE review_status='완료' AND is_modified AND updated_at IS NOT NULL
+        WHERE {visible_version_sql('data_version')} AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
           AND (%s::text IS NULL OR press=%s)
         UNION ALL
         SELECT press,doc_id,sentence_id,updated_at,
                jsonb_build_array('add',data_version,sentence_id)::text,
                md5(jsonb_build_array(original_form,modified_form,updated_at)::text)
         FROM public.ner_human_review_add
-        WHERE review_status='완료' AND is_modified AND updated_at IS NOT NULL
+        WHERE {visible_version_sql('data_version')} AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
           AND (%s::text IS NULL OR press=%s)
     )
 """
@@ -135,7 +136,7 @@ def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None)
                 conn.execute("SET LOCAL statement_timeout='30s'")
                 if doc_id is not None:
                     conn.execute('''CREATE TEMP TABLE catalog_refresh_queue ON COMMIT PRESERVE ROWS AS
-                        SELECT DISTINCT doc_id FROM public.ner_documents WHERE doc_id=%s''',(doc_id,))
+                        SELECT DISTINCT doc_id FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') WHERE doc_id=%s''',(doc_id,))
                     if not conn.execute('SELECT COUNT(*) AS n FROM catalog_refresh_queue').fetchone()['n']:
                         raise ValueError('원본 기사에 없는 기사 ID입니다.')
                 else:
@@ -169,7 +170,7 @@ def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None)
                                 count = refresh_article(current,password,connection=conn,
                                     allow_unmodified=bool(previous and previous['source_state'] is not None))
                                 conn.execute('''UPDATE public.ner_entity_refresh_log SET source_state=%s::jsonb,
-                                    source_press=(SELECT publisher FROM public.ner_documents WHERE doc_id=%s LIMIT 1)
+                                    source_press=(SELECT publisher FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') WHERE doc_id=%s LIMIT 1)
                                     WHERE doc_id=%s''',(json.dumps(state,ensure_ascii=False),current,current))
                             result['completed'] += 1
                             result['mentions'] += count

@@ -48,8 +48,14 @@ def _json_value(value):
 
 
 def _make_row(result):
-    error = result.get("tagging_error") or {}
-    merge = result.get("tagging_merge") or {}
+    # 새 평면 정제 결과와 기존 원결과 형식 모두 지원
+    error = result.get("tagging_error") or dict(
+        is_error=result.get("tagging_error_is_error"), error_type=result.get("tagging_error_type"),
+        confidence=result.get("tagging_error_confidence"), probabilities=result.get("tagging_error_probabilities"),
+        candidate_rule_ids=result.get("candidate_rule_ids"))
+    merge = result.get("tagging_merge") or dict(
+        needed=result.get("tagging_merge_needed"), confidence=result.get("tagging_merge_confidence"),
+        probabilities=result.get("tagging_merge_probabilities"), candidate_rule_ids=result.get("candidate_rule_ids"))
     error_is_error = bool(error.get("is_error"))
     merge_needed = bool(merge.get("needed"))
     confidences = [
@@ -74,8 +80,17 @@ def _make_row(result):
     if low_confidence:
         review_reason.append("low_confidence")
 
-    source = result.get("source") or {}
-    api = result.get("api") or {}
+    gate = result.get("response_gate")
+    review_candidate = bool(error_is_error or merge_needed or low_confidence)
+    if gate:
+        review_candidate = bool(gate["review_candidate"])
+        low_confidence = bool(gate["low_confidence"])
+        min_confidence = gate.get("min_confidence")
+        review_reason = gate["reasons"]
+
+    source = result.get("source") or dict(existing_entities=result.get("existing_entities"),
+                                         active_rule_evidence=result.get("active_rule_evidence"))
+    api = result.get("api") or dict(usage=result.get("api_usage"), answers=result.get("api_answers"))
     return (
         result.get("run_id"),
         result.get("schema_version"),
@@ -89,7 +104,7 @@ def _make_row(result):
         result.get("status"),
         result.get("original_form"),
         decision_type,
-        bool(error_is_error or merge_needed or low_confidence),
+        review_candidate,
         bool(low_confidence),
         _number(min_confidence),
         error_is_error,

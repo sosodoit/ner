@@ -7,6 +7,7 @@
 import hashlib
 import html
 import streamlit as st
+from src.ner_review_app.modules.rule_details import collect_rule_detections, render_rule_detections
 
 from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
 from src.ner_review_app.modules.auto_validation import (
@@ -134,12 +135,10 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
             if change.get('보류사유'):
                 st.caption('미완료 사유')
                 st.text(' / '.join(change['보류사유']))
-            rules = row.get('rule_info') or {}
-            for rule, value in rules.items():
-                if rule.startswith('EXT_') and value is True:
-                    st.caption(rule)
-                    if rules.get(rule + '_PATTERN'):
-                        st.text(rules[rule + '_PATTERN'])
+            rules = row.get('rule_info') or []
+            if isinstance(rules, dict):
+                rules = [rules]
+            render_rule_detections(collect_rule_detections(rules))
             st.caption('수정완료 또는 이상없음을 눌러 저장하세요.')
         render_review_assistant(row, key, reason_history, current)
 

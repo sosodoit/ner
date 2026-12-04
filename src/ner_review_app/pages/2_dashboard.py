@@ -6,6 +6,8 @@
 import sys
 import os
 import pandas as pd
+from src.ner_review_app.modules.source_access import selected_source
+from src.config.source_versions import visible_version_sql
 import streamlit as st
 from pathlib import Path
 from datetime import datetime, timezone
@@ -39,7 +41,7 @@ ASSIGNMENT_ERROR_TYPES = {
 
 
 def assignment_target_query(press, review_methods, completion_status, error_types):
-    query = """
+    query = f"""
         WITH assignment_articles AS (
             SELECT h.data_version, h.press, h.doc_id, h.review_method,
                    BOOL_AND(h.review_status IS NOT DISTINCT FROM '완료') AS completed,
@@ -76,6 +78,7 @@ def assignment_target_query(press, review_methods, completion_status, error_type
                    )) AS matches_error
             FROM public.ner_human_review h
             WHERE h.press = %s AND h.review_method = ANY(%s)
+              AND {visible_version_sql('h.data_version')}
             GROUP BY h.data_version, h.press, h.doc_id, h.review_method
         )
         SELECT data_version, press, doc_id, review_method FROM assignment_articles
@@ -92,6 +95,8 @@ def assignment_target_query(press, review_methods, completion_status, error_type
 # 기능 - 기사 담당자 배정
 #---------------------------------------------------------------------------------------------------------
 def assign_articles(press, review_methods, assignee, article_count, password, completion_status, error_types):
+    if selected_source() != 'all_pass_ner_tagged_5':
+        return False, '리뷰데이터1차는 조회 전용입니다.' 
     expected_password = os.getenv(ASSIGNMENT_PASSWORD_ENV, "")
     if not expected_password or password != expected_password:
         return False, "비밀번호가 올바르지 않거나 서버에 배정 비밀번호가 설정되지 않았습니다."
@@ -166,13 +171,23 @@ def render_method_statistics(row, methods):
 
 
 @st.fragment(run_every='3s')
-def watch_dashboard_refresh(snapshot_id, refreshing, refresh_status):
+def watch_dashboard_refresh(snapshot_id, refreshing, refresh_status, completed_at):
     try:
-        state = load_dashboard_refresh_state()
+        state = load_dashboard_refresh_state(selected_source())
     except Exception:
         st.warning('집계 진행 상태를 확인하지 못했습니다. 기존 현황을 유지합니다.')
         return
     running = state['status'] == 'running' or dashboard_refresh_pending()
+    # 열린 현황 화면의 fragment에서만 15분 주기 재집계 요청.
+    now = datetime.now(timezone.utc)
+    last_request = st.session_state.get('dashboard_auto_refresh_requested_at')
+    if (not running and (now - completed_at).total_seconds() >= 900
+            and (last_request is None or (now - last_request).total_seconds() >= 900)):
+        st.session_state['dashboard_auto_refresh_requested_at'] = now
+        try:
+            running = request_dashboard_refresh(selected_source()) or dashboard_refresh_pending()
+        except Exception:
+            st.warning('자동 재집계를 시작하지 못했습니다. 기존 현황을 유지합니다.')
     if running:
         st.caption('재집계 중입니다. 약 90초가 걸리며 완료되면 자동으로 갱신됩니다.')
     if state['snapshot_id'] != snapshot_id or state['status'] != refresh_status or running != refreshing:
@@ -193,7 +208,7 @@ def render_review_statistics(data):
         refreshing = metadata['refresh_status'] == 'running' or dashboard_refresh_pending()
         if refresh_col.button('', icon=':material/refresh:', help='지금 재집계', type='tertiary', disabled=refreshing):
             try:
-                request_dashboard_refresh()
+                request_dashboard_refresh(selected_source())
             except Exception as exc:
                 st.error(f'재집계를 시작하지 못했습니다: {exc}')
             else:
@@ -205,7 +220,7 @@ def render_review_statistics(data):
         st.caption("새로고침을 누르면 즉시 재집계를 시작합니다. 집계 중에는 직전 정상 결과를 표시합니다.")
         if metadata['refresh_status'] == 'failed':
             st.warning('최근 집계가 실패하여 직전 정상 집계를 표시하고 있습니다.')
-        watch_dashboard_refresh(metadata['snapshot_id'], refreshing, metadata['refresh_status'])
+        watch_dashboard_refresh(metadata['snapshot_id'], refreshing, metadata['refresh_status'], metadata['completed_at'])
         if (datetime.now(timezone.utc) - metadata['source_as_of']).total_seconds() > 1800:
             st.warning('집계 기준시각이 30분 이상 지났습니다. 갱신 상태를 확인해 주세요.')
         st.caption("집계 단위는 고유 기사 건수입니다.")
@@ -227,6 +242,8 @@ def render_review_statistics(data):
         # "언론사별 검수 방식",
         "담당자 배정",
     ], key='dashboard_tab', on_change='rerun')
+    if selected_source() != 'all_pass_ner_tagged_5':
+        st.caption('리뷰데이터1차 · 조회 전용. 원본·룰은 적재된 범위를 조회하며, LLM·배정 검수 결과가 없는 항목은 관련 검수 건수 0으로 표시합니다.')
     if tab1.open:
         with tab1:
             #---------------------------------------------------------------------------------------------------------
@@ -349,7 +366,10 @@ def render_review_statistics(data):
     #         alt="원본 기사와 고유 검수대상, 샘플대상의 후처리 상태",
     #     )
 
-    if tab3.open:
+    if tab3.open and selected_source() != 'all_pass_ner_tagged_5':
+        with tab3:
+            st.info('리뷰데이터1차는 조회 전용이므로 담당자 배정을 제공하지 않습니다.')
+    if tab3.open and selected_source() == 'all_pass_ner_tagged_5':
         with tab3:
             st.session_state.pop("assignment_count_filter", None)
             render_assignment_panel(data)
@@ -484,7 +504,7 @@ def render_assignment_panel(data):
 #---------------------------------------------------------------------------------------------------------
 try:
     with st.spinner("검수 현황을 조회하는 중입니다..."):
-        review_data = load_dashboard_snapshot()
+        review_data = load_dashboard_snapshot(selected_source())
 except Exception as exc:
     st.error(f"검수 현황을 불러오지 못했습니다: {exc}")
 else:

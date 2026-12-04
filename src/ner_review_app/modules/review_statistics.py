@@ -4,6 +4,7 @@
 # 기본 설정 - 라이브러리 및 검수 집계 모듈
 #---------------------------------------------------------------------------------------------------------
 import pandas as pd
+from src.config.source_versions import visible_version_sql, scoped_review_sql, VISIBLE_SOURCE_VERSION
 import streamlit as st
 from src.config.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, REVIEW_SCOPE_CTES, REVIEW_TARGET_CTES
@@ -12,8 +13,8 @@ from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, REVIE
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 쿼리 결과의 데이터프레임 변환
 #---------------------------------------------------------------------------------------------------------
-def _fetch_dataframe(cursor, query, params=None):
-    cursor.execute(query, params)
+def _fetch_dataframe(cursor, query, params=None, source_version=VISIBLE_SOURCE_VERSION):
+    cursor.execute(scoped_review_sql(query, source_version), params)
     rows = cursor.fetchall()
     columns = [column.name for column in cursor.description]
     return pd.DataFrame(rows, columns=columns)
@@ -27,7 +28,7 @@ def load_original_counts():
     with get_postgre_connect() as connection, connection.cursor() as cursor:
         return _fetch_dataframe(cursor, """
             SELECT publisher AS press, COUNT(DISTINCT doc_id) AS original_count
-            FROM public.ner_documents GROUP BY publisher
+            FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') GROUP BY publisher
         """)
 
 
@@ -89,7 +90,7 @@ def load_review_data():
         return collect_review_data(connection)
 
 
-def collect_review_data(connection):
+def collect_review_data(connection, source_version=VISIBLE_SOURCE_VERSION):
     """호출자가 관리하는 동일 DB 스냅샷에서 기존 현황과 교차 검증 결과를 계산한다."""
     # 처음에는 기사 단위만 집계한다. 상세 문장 집계는 언론사를 선택한 뒤 조회한다.
     method_query = """
@@ -123,12 +124,14 @@ def collect_review_data(connection):
     # 집계 쿼리 - 원천 판정 기준 교차 확인
     #---------------------------------------------------------------------------------------------------------
     # 원천 개체 오류에서 출발하는 역방향 집계로 대상 누락, 중복, 부분 완료 오집계를 확인한다.
-    check_query = """
+    check_query = f"""
         WITH evidence AS (
             SELECT DISTINCT h.press, h.doc_id, TRUE AS detected,
                    NULL::boolean AS completed, 0 AS error_sentences
             FROM public.ner_human_review h
             JOIN public.ner_rule_results_3 r USING (data_version, doc_id, sentence_id)
+            WHERE {visible_version_sql('h.data_version')}
+              AND COALESCE((to_jsonb(r)->>'has_active_rule')::boolean, TRUE)
             UNION ALL
             SELECT h.press, h.doc_id, FALSE, BOOL_AND(h.review_status = '완료'),
                    COUNT(DISTINCT (h.data_version, h.sentence_id))
@@ -137,6 +140,7 @@ def collect_review_data(connection):
               ON h.data_version = run.data_version AND h.press = SPLIT_PART(v.run_id, '_', 7)
              AND h.doc_id = v.doc_id AND h.sentence_id = v.sentence_id
             WHERE v.entity_id IS NOT NULL AND v.review_status = 'error' AND h.review_method = %s
+              AND {visible_version_sql('h.data_version')}
             GROUP BY h.press, h.doc_id
         ), checked_articles AS (
             SELECT press, doc_id, BOOL_OR(completed) AS completed, SUM(error_sentences) AS error_sentences
@@ -150,13 +154,14 @@ def collect_review_data(connection):
     #---------------------------------------------------------------------------------------------------------
     # 집계 쿼리 - 언론사 및 담당자별 배정 기사
     #---------------------------------------------------------------------------------------------------------
-    assignment_query = """
+    assignment_query = f"""
         SELECT
             COALESCE(press, '미상') AS press,
             COALESCE(NULLIF(BTRIM(assignee), ''), '미배정') AS assignee,
             review_method,
             COUNT(DISTINCT (data_version, doc_id))::BIGINT AS article_count
         FROM ner_human_review
+        WHERE {visible_version_sql('data_version')}
         GROUP BY
             COALESCE(press, '미상'),
             COALESCE(NULLIF(BTRIM(assignee), ''), '미배정'),
@@ -167,13 +172,14 @@ def collect_review_data(connection):
     #---------------------------------------------------------------------------------------------------------
     # 집계 쿼리 - 전체검수대상 밖 원본 기사의 후처리 현황
     #---------------------------------------------------------------------------------------------------------
-    sample_query = """
+    sample_query = f"""
         WITH original_articles AS (
-            SELECT DISTINCT publisher AS press, doc_id FROM public.ner_documents
+            SELECT DISTINCT publisher AS press, doc_id FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5')
         ), latest_added_sentences AS (
             SELECT DISTINCT ON (a.press, a.doc_id, a.sentence_id)
                    a.press, a.doc_id, a.sentence_id, a.review_status
             FROM public.ner_human_review_add a
+            WHERE {visible_version_sql('a.data_version')}
             ORDER BY a.press, a.doc_id, a.sentence_id,
                      a.updated_at DESC NULLS LAST, a.data_version DESC
         ), postprocessed_articles AS (
@@ -225,9 +231,11 @@ def collect_review_data(connection):
     #---------------------------------------------------------------------------------------------------------
     # 데이터 조회 - 동일 시점의 검수 현황 및 배정 결과
     #---------------------------------------------------------------------------------------------------------
+    from functools import partial
+    fetch = partial(_fetch_dataframe, source_version=source_version)
     with connection.cursor() as cursor:
         # 같은 문장·기사 판정을 두 현황에서 재사용한다.
-        combined = _fetch_dataframe(cursor, f"""WITH {REVIEW_TARGET_CTES},
+        combined = fetch(cursor, f"""WITH {REVIEW_TARGET_CTES},
             method_stats AS ({method_query}), sample_stats AS ({sample_query})
             SELECT 'methods' AS kind,to_jsonb(m) AS value FROM method_stats m
             UNION ALL
@@ -247,8 +255,8 @@ def collect_review_data(connection):
             'automatic_count','automatic_pending_count','automatic_pending_sentences',
             'human_target_count','display_target_count','display_completed_count',
         ])
-        expected = _fetch_dataframe(cursor, check_query, (HUMAN_REVIEW_METHOD,))
-        assignments = _fetch_dataframe(cursor, assignment_query)
+        expected = fetch(cursor, check_query, (HUMAN_REVIEW_METHOD,))
+        assignments = fetch(cursor, assignment_query)
 
     # 고유 검수대상과 샘플대상이 원본 전체를 빠짐없이 분할하는지 확인한다.
     if not (

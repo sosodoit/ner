@@ -68,7 +68,9 @@ def _load_martial_law_rows(data_version):
     return rows
 
 
-def insert_ner_human_review(data_version=None, include_martial_law=False):
+def insert_ner_human_review(data_version=None, include_martial_law=False, *, full_results=False):
+    if full_results and (not data_version or include_martial_law):
+        raise ValueError("전체 결과 등록은 data_version을 지정하고 include_martial_law=False로 실행합니다.")
     version_filter = "AND r.data_version = %s" if data_version else ""
     query = f"""
         INSERT INTO ner_human_review (
@@ -78,12 +80,12 @@ def insert_ner_human_review(data_version=None, include_martial_law=False):
         )
         SELECT DISTINCT
             r.data_version,
-            regexp_replace(r.data_version, '^.*_', '') AS press,
+            COALESCE(to_jsonb(r)->>'publisher', regexp_replace(r.data_version, '^.*_', '')) AS press,
             r.doc_id,
             r.sentence_id,
             r.form AS original_form,
             r.form AS modified_form,
-            CASE
+            COALESCE(to_jsonb(r)->>'review_method', CASE
                 WHEN EXISTS (
                     SELECT 1
                     FROM ner_rule_results_3 emergency
@@ -107,16 +109,34 @@ def insert_ner_human_review(data_version=None, include_martial_law=False):
                       AND rule.value = 'true'
                 ) THEN '일괄처리'
                 ELSE 'LLM검수'
-            END AS review_method,
+            END) AS review_method,
             '미완료' AS review_status,
             FALSE AS is_modified,
             NULL::TEXT AS assignee,
             NULL::TIMESTAMPTZ AS updated_at
         FROM ner_rule_results_3 r
         WHERE 1 = 1
+          AND COALESCE((to_jsonb(r)->>'review_candidate')::boolean, TRUE)
           {version_filter}
         ON CONFLICT (data_version, press, doc_id, sentence_id) DO NOTHING
     """
+
+    if full_results:
+        # 새 실행의 분류 열을 직접 사용. 기존 검수행/수정문/담당자는 갱신하지 않는다.
+        query = """
+            INSERT INTO ner_human_review (
+                data_version, press, doc_id, sentence_id, original_form,
+                modified_form, review_method, review_status, is_modified,
+                assignee, updated_at
+            )
+            SELECT DISTINCT data_version, publisher, doc_id, sentence_id, form,
+                   form, review_method, '미완료', FALSE, NULL::TEXT, NULL::TIMESTAMPTZ
+            FROM ner_rule_results_3
+            WHERE data_version = %s AND source_data_version IS NOT NULL
+              AND review_candidate IS TRUE
+              AND review_method IN ('휴먼검수', '일괄처리', 'LLM검수')
+            ON CONFLICT (data_version, press, doc_id, sentence_id) DO NOTHING
+        """
 
     parameters = (data_version,) if data_version else ()
     legacy_versions = [data_version] if data_version else None
@@ -135,6 +155,16 @@ def insert_ner_human_review(data_version=None, include_martial_law=False):
 
             if include_martial_law:
                 for legacy_version in legacy_versions:
+                    # 전체 결과에 계엄기사 전체가 이미 포함된 새 실행은 과거 CSV를 섞지 않는다.
+                    full_run = cursor.execute("""
+                        SELECT EXISTS (
+                            SELECT 1 FROM ner_rule_results_3 r
+                            WHERE data_version = %s
+                              AND to_jsonb(r)->>'source_data_version' IS NOT NULL
+                        )
+                    """, (legacy_version,)).fetchone()[0]
+                    if full_run:
+                        continue
                     legacy_rows.extend(_load_martial_law_rows(legacy_version))
 
             if legacy_rows:

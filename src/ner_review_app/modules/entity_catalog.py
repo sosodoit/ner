@@ -4,6 +4,7 @@
 # 기본 설정 - 라이브러리 및 데이터베이스 연결 모듈
 #---------------------------------------------------------------------------------------------------------
 import os
+from src.config.source_versions import source_version_sql, visible_version_sql
 from contextlib import nullcontext
 from psycopg import sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
@@ -43,19 +44,20 @@ REQUIRED_INDEXES = {
 #---------------------------------------------------------------------------------------------------------
 # 공통 쿼리 - 최신 수정완료 문장을 반영한 원문 구성
 #---------------------------------------------------------------------------------------------------------
-ENTITY_SOURCE_CTE_SQL = r"""
+ENTITY_SOURCE_CTE_SQL = rf"""
     WITH source AS (
         SELECT COALESCE(d.publisher, split_part(d.doc_id, '.', 1)) AS press_id,
                split_part(d.doc_id, '.', 1) AS file_id,
                d.doc_id, d.paragraph_id, d.sentence_id, d.topic, d.form,
                COALESCE(r.modified_form, d.form) AS final_form
-        FROM public.ner_documents d
+        FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') d
         LEFT JOIN LATERAL (
             SELECT modified_form FROM (
                 SELECT h.modified_form, h.updated_at, h.data_version, 0 AS source_priority
                 FROM public.ner_human_review h
                 WHERE h.press = d.publisher AND h.doc_id = d.doc_id
                   AND h.sentence_id = d.sentence_id
+                  AND {source_version_sql('h.data_version')} = d.data_version
                   AND h.review_status = '완료' AND h.is_modified
                   AND h.modified_form IS NOT NULL
                 UNION ALL
@@ -63,6 +65,7 @@ ENTITY_SOURCE_CTE_SQL = r"""
                 FROM public.ner_human_review_add a
                 WHERE a.press = d.publisher AND a.doc_id = d.doc_id
                   AND a.sentence_id = d.sentence_id
+                  AND {source_version_sql('a.data_version')} = d.data_version
                   AND a.review_status = '완료' AND a.is_modified
                   AND a.modified_form IS NOT NULL
             ) completed
@@ -245,6 +248,9 @@ def load_locations(entity_name, entity_type, after=None, limit=50, press_id=None
                 SELECT press_id, file_id, doc_id, paragraph_id, sentence_id, mention_count
                 FROM public.ner_entity_location
                 WHERE entity_name = %s AND entity_type = %s {where}
+                  AND EXISTS (SELECT 1 FROM public.ner_documents d
+                      WHERE d.data_version='all_pass_ner_tagged_5'
+                        AND d.doc_id=ner_entity_location.doc_id AND d.sentence_id=ner_entity_location.sentence_id)
                 ORDER BY doc_id, sentence_id
                 LIMIT %s
                 """,
@@ -260,16 +266,16 @@ def load_pending_articles(press, limit=100):
         with conn.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             return cursor.execute(
-                """
+                f"""
                 WITH changed AS (
                     SELECT doc_id, MAX(updated_at) AS changed_at
                     FROM (
                         SELECT doc_id, updated_at FROM public.ner_human_review
-                        WHERE press = %s AND review_status = '완료'
+                        WHERE {visible_version_sql('data_version')} AND press = %s AND review_status = '완료'
                           AND is_modified AND updated_at IS NOT NULL
                         UNION ALL
                         SELECT doc_id, updated_at FROM public.ner_human_review_add
-                        WHERE press = %s AND review_status = '완료'
+                        WHERE {visible_version_sql('data_version')} AND press = %s AND review_status = '완료'
                           AND is_modified AND updated_at IS NOT NULL
                     ) reviews
                     GROUP BY doc_id
@@ -299,13 +305,13 @@ def refresh_article(doc_id, password, *, connection=None, allow_unmodified=False
             #---------------------------------------------------------------------------------------------------------
             cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", (doc_id,))
             valid = cursor.execute(
-                """
+                f"""
                 SELECT EXISTS (
                     SELECT 1 FROM public.ner_human_review
-                    WHERE doc_id = %s AND review_status = '완료' AND is_modified
+                    WHERE {visible_version_sql('data_version')} AND doc_id = %s AND review_status = '완료' AND is_modified
                     UNION ALL
                     SELECT 1 FROM public.ner_human_review_add
-                    WHERE doc_id = %s AND review_status = '완료' AND is_modified
+                    WHERE {visible_version_sql('data_version')} AND doc_id = %s AND review_status = '완료' AND is_modified
                 ) AS valid
                 """,
                 (doc_id, doc_id),
@@ -313,7 +319,7 @@ def refresh_article(doc_id, password, *, connection=None, allow_unmodified=False
             if not valid and not allow_unmodified:
                 raise ValueError("수정완료된 검수 문장이 있는 기사만 재집계할 수 있습니다.")
             source_exists = cursor.execute(
-                "SELECT EXISTS (SELECT 1 FROM public.ner_documents WHERE doc_id = %s) AS exists",
+                "SELECT EXISTS (SELECT 1 FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') WHERE doc_id = %s) AS exists",
                 (doc_id,),
             ).fetchone()["exists"]
             if not source_exists:

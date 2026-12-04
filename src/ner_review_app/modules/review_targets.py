@@ -4,6 +4,8 @@
 #---------------------------------------------------------------------------------------------------------
 # 기본 설정 - 검수방식 및 화면 표시 명칭
 #---------------------------------------------------------------------------------------------------------
+from src.config.source_versions import visible_version_sql
+
 HUMAN_REVIEW_METHOD = "LLM검수"
 METHOD_DISPLAY_NAMES = {"일괄처리": "자동검수", HUMAN_REVIEW_METHOD: "휴먼검수", "휴먼검수": "계엄기사"}
 
@@ -11,7 +13,7 @@ METHOD_DISPLAY_NAMES = {"일괄처리": "자동검수", HUMAN_REVIEW_METHOD: "�
 # 공통 쿼리 - 조회 범위 및 문장별 판정과 기사별 최종 판정
 #---------------------------------------------------------------------------------------------------------
 # 파라미터는 언론사, 데이터 버전 목록, 기사 ID 순서이며 NULL은 전체 범위다.
-REVIEW_SCOPE_CTES = """
+REVIEW_SCOPE_CTES = f"""
     scope AS NOT MATERIALIZED (
         SELECT %s::text AS press, %s::text[] AS versions, %s::text AS doc_id
     ), entity_verdicts AS (
@@ -19,6 +21,7 @@ REVIEW_SCOPE_CTES = """
                CASE WHEN BOOL_OR(v.review_status = 'error') THEN 'error' ELSE 'normal' END AS sentence_result
         FROM public.ner_reviews v JOIN public.ner_runs run USING (run_id) CROSS JOIN scope p
         WHERE v.entity_id IS NOT NULL AND v.review_status IN ('error', 'normal')
+          AND {visible_version_sql('run.data_version')}
           AND (p.press IS NULL OR SPLIT_PART(v.run_id, '_', 7) = p.press)
           AND (p.versions IS NULL OR run.data_version = ANY(p.versions))
           AND (p.doc_id IS NULL OR v.doc_id = p.doc_id)
@@ -26,14 +29,16 @@ REVIEW_SCOPE_CTES = """
     ), rule_keys AS (
         SELECT DISTINCT r.data_version, r.doc_id, r.sentence_id
         FROM public.ner_rule_results_3 r CROSS JOIN scope p
-        WHERE (p.versions IS NULL OR r.data_version = ANY(p.versions))
+        WHERE {visible_version_sql('r.data_version')}
+          AND (p.versions IS NULL OR r.data_version = ANY(p.versions))
+          AND COALESCE((to_jsonb(r)->>'has_active_rule')::boolean, TRUE)
           AND (p.doc_id IS NULL OR r.doc_id = p.doc_id)
     ), review_sentences AS (
         SELECT h.data_version, h.press, h.doc_id, h.sentence_id, h.review_method,
                h.review_status, h.assignee, v.sentence_result, r.doc_id IS NOT NULL AS rule_detected,
                h.review_method = 'LLM검수' AND v.sentence_result = 'error' AS human_error,
                h.review_method = 'LLM검수' AND h.review_status = '완료'
-                   AND h.change_log @> '[{"작업":"언론사 자동정제","이후상태":"완료"}]'::jsonb AS auto_completed,
+                   AND h.change_log @> '[{{"작업":"언론사 자동정제","이후상태":"완료"}}]'::jsonb AS auto_completed,
                h.review_method = 'LLM검수' AND h.review_status = '미완료'
                    AND h.change_log -> -1 ->> '작업' = '언론사 자동정제'
                    AND h.change_log -> -1 -> '보류사유' -> 0 IS NOT NULL AS needs_human_review
@@ -41,7 +46,8 @@ REVIEW_SCOPE_CTES = """
         LEFT JOIN entity_verdicts v USING (data_version, doc_id, sentence_id, press)
         LEFT JOIN rule_keys r USING (data_version, doc_id, sentence_id)
         CROSS JOIN scope p
-        WHERE (p.press IS NULL OR h.press = p.press)
+        WHERE {visible_version_sql('h.data_version')}
+          AND (p.press IS NULL OR h.press = p.press)
           AND (p.versions IS NULL OR h.data_version = ANY(p.versions))
           AND (p.doc_id IS NULL OR h.doc_id = p.doc_id)
     ), human_articles AS (

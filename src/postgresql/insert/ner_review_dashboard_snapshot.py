@@ -5,6 +5,7 @@
 # * 설명: 동일 원천 시점의 현황·상세 집계 검증과 원자적 저장
 # ***************************************************
 import argparse
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, SOURCE_LABELS
 import json
 import sys
 from pathlib import Path
@@ -28,8 +29,10 @@ def create_table():
         connection.execute(SCHEMA_PATH.read_text(encoding='utf-8'))
 
 
-def refresh_snapshot():
+def refresh_snapshot(source_version=VISIBLE_SOURCE_VERSION):
     """원천에는 읽기만 수행하고 새 집계와 성공 이력을 한 트랜잭션으로 저장한다."""
+    if source_version not in SOURCE_LABELS:
+        raise ValueError('지원하지 않는 원본 버전입니다.')
     started = perf_counter()
     with get_postgre_connect() as connection:
         connection.autocommit = True
@@ -51,13 +54,14 @@ def refresh_snapshot():
                 source_as_of, source_snapshot = connection.execute(
                     'SELECT clock_timestamp(),pg_current_snapshot()::text'
                 ).fetchone()
-                data = collect_review_data(connection)
+                data = collect_review_data(connection, source_version)
                 with connection.cursor() as cursor:
-                    data['method_details'] = _fetch_dataframe(cursor, METHOD_QUERY, (None, None, None))
+                    data['method_details'] = _fetch_dataframe(cursor, METHOD_QUERY, (None, None, None), source_version)
                 validate_snapshot(data)
                 payload = {name: frame.to_dict(orient='records') for name, frame in data.items()}
                 verification = {
                     'source_checks': True, 'detail_checks': True, 'roundtrip_checks': True,
+                    'source_data_version': source_version,
                     'row_counts': {name: len(frame) for name, frame in data.items()},
                 }
                 snapshot_id = connection.execute("""INSERT INTO public.ner_review_dashboard_snapshot
@@ -96,6 +100,7 @@ def main():
     parser = argparse.ArgumentParser(description='검수현황 집계테이블 생성 및 수동 집계·검증')
     parser.add_argument('--create-table', action='store_true')
     parser.add_argument('--refresh', action='store_true')
+    parser.add_argument('--source-version', choices=list(SOURCE_LABELS), default=VISIBLE_SOURCE_VERSION)
     args = parser.parse_args()
     if not args.create_table and not args.refresh:
         parser.error('--create-table 또는 --refresh를 지정하세요.')
@@ -104,7 +109,7 @@ def main():
         if sys.stdout is not None:
             print('검수현황 집계·실행이력 테이블 생성 완료', flush=True)
     if args.refresh:
-        result = refresh_snapshot()
+        result = refresh_snapshot(args.source_version)
         if sys.stdout is not None:
             print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
 

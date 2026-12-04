@@ -84,7 +84,23 @@ def insert_ner_documents(input_path, data_version=None):
     if not rows:
         return 0
 
-    insert_sql = """
+    with get_postgre_connect() as connection:
+        version_key_ready = connection.execute("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_index i
+                WHERE i.indrelid='ner_documents'::regclass
+                  AND i.indisunique AND i.indisvalid AND i.indisready
+                  AND i.indpred IS NULL AND i.indexprs IS NULL
+                  AND i.indnkeyatts=3
+                  AND (SELECT array_agg(a.attname::text ORDER BY k.ordinality)
+                       FROM unnest(i.indkey::smallint[]) WITH ORDINALITY k(attnum,ordinality)
+                       JOIN pg_attribute a ON a.attrelid=i.indrelid AND a.attnum=k.attnum
+                       WHERE k.ordinality<=i.indnkeyatts)
+                      = ARRAY['data_version','doc_id','sentence_id']::text[]
+            )
+        """).fetchone()[0]
+    conflict_columns = 'data_version, doc_id, sentence_id' if version_key_ready else 'doc_id, sentence_id'
+    insert_sql = f"""
         INSERT INTO ner_documents (
             data_version,
             doc_id,
@@ -107,8 +123,7 @@ def insert_ner_documents(input_path, data_version=None):
             %s, %s, %s, %s, %s, %s, %s,
             %s, %s, %s
         )
-        ON CONFLICT (doc_id, sentence_id) DO UPDATE SET
-            data_version = EXCLUDED.data_version,
+        ON CONFLICT ({conflict_columns}) DO UPDATE SET
             document_order = EXCLUDED.document_order,
             paragraph_id = EXCLUDED.paragraph_id,
             corpus_metadata = EXCLUDED.corpus_metadata,
@@ -121,11 +136,14 @@ def insert_ner_documents(input_path, data_version=None):
             form = EXCLUDED.form,
             paragraph_order = EXCLUDED.paragraph_order,
             sentence_order = EXCLUDED.sentence_order
+        WHERE ner_documents.data_version = EXCLUDED.data_version
     """
 
     with get_postgre_connect() as connection:
         with connection.cursor() as cursor:
             cursor.executemany(insert_sql, rows)
+            if cursor.rowcount != len(rows):
+                raise ValueError('다른 원본 버전의 동일 ID가 있습니다. 원본 복합키 전환 후 재적재하세요.')
 
     return len(rows)
 
