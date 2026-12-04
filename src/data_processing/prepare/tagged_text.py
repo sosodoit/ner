@@ -10,6 +10,9 @@ END = re.compile(r":\s*((?:REVIEW_)?(?:PS|LC|OG|AF|DT|EV))\s*>")
 REVIEW = re.compile(r":\s*REVIEW_([A-Za-z_0-9]+)\s*>")
 TAGS = {"PS", "LC", "OG", "AF", "DT", "EV"}
 
+# Python 룰 변환과 PostgreSQL 개체명 출현 목록의 공통 추출 기준.
+ENTITY_TAG_PATTERN = r"<\s*([^<>]+?)\s*:\s*(PS|LC|OG|AF|DT|EV)\s*>"
+
 
 def spans(form):
     """(표기 시작, 끝, 평문 시작, 끝, 원래 이름, 태그) 순서의 위치 목록."""

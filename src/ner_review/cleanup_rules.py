@@ -358,12 +358,8 @@ def proposals(step, key, form, history, approved_final, frequencies, original):
                     event("B-UNTIL", "manual", a, b+2, form[a:b+2], "기한·가산·한 기간 병합 구별")
             elif (tag, name) == ("OG", "정권이") and (lo, hi) in marked and re.search(r"<(?:윤석열|트럼프|문재인|이재명): PS>\s+$", left) and right[:1].isspace():
                 event("B-PARTICLE", "apply", a, b, "<정권: OG>이", "식별된 실명 뒤 정권에 붙은 주격 조사")
-            elif (lo,hi) in marked and tag=="AF" and (
-                (name in {"바이올","피아니","첼"} and right.startswith({"바이올":"리니스트","피아니":"스트","첼":"리스트"}[name]))
-                or (name=="차" and re.search(r"(?:의|해당|주차된|주차한|압수한|훔친) $",left)
-                    and re.match(r"량(?:[은이가을의과도]|에서|으로|에)?(?=\s|[,.·)’”]|$)",right))
-            ):
-                event("B-FRAGMENT","apply",a,b,name,"차량 또는 연주자 직업명에 붙은 REVIEW_AF 조각")
+            elif (lo,hi) in marked and tag=="AF" and name in {"바이올","피아니","첼"} and right.startswith({"바이올":"리니스트","피아니":"스트","첼":"리스트"}[name]):
+                event("B-FRAGMENT","apply",a,b,name,"연주자 직업명에 붙은 REVIEW_AF 조각")
             elif (lo,hi) in marked and tag=="OG" and name in {"금융위원","공정거래위원","방송통신위원","국가교육위원","중앙선거관리위원"} and re.search(r": PS> $",left) and re.match(r"장(?:[은이가을도과의]|으로|에게)?(?=\s|[,.·)’”]|$)",right):
                 event("B-JOB","apply",a,b,name,"실명 직후 위원장 직위 내부의 REVIEW_OG 조각")
         if step == 3:

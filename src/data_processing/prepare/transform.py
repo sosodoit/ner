@@ -1,14 +1,15 @@
 # -*- coding: utf-8 -*-
 # ***************************************************
 # * 모듈명: 데이터 변환
-# * 작성일: 2026-11-06      
+# * 작성일: 2026-12-02
 # * 설명: 원본 데이터를 룰 검출용 데이터프레임으로 변환
 # ***************************************************
 import json
+import re
 from pathlib import Path
 
 import pandas as pd
-from .tagged_text import spans
+from .tagged_text import ENTITY_TAG_PATTERN, normalize_review_tags
 
 def sentence_data(input_data):
     with open(input_data, "r", encoding="utf-8") as f:
@@ -28,29 +29,30 @@ def sentence_data(input_data):
     return output_data
 
 def entity_data(input_data, *, complete_titles=False):
-    pattern = r"<[^<>:]+:\s*(?:PS|LC|OG|AF|EV|DT)>"
+    """ner_entity_mentions와 같은 기준으로 추출. complete_titles는 호출 호환용."""
     output_data = input_data.copy()
 
-    # <개체명: 태그> 추출
-    if complete_titles:
-        output_data["entity_tagging"] = output_data["form"].map(
-            lambda form: [form[a:b] for a, b, *_ in spans(form)]
-        )
-    else:
-        output_data["entity_tagging"] = output_data["form"].str.findall(pattern)
+    # DB 원문 적재와 동일한 REVIEW_ 정규화 및 개체명 출현 순서 보존
+    output_data["form"] = output_data["form"].fillna("").map(
+        lambda form: normalize_review_tags(form) if "REVIEW_" in form else form
+    )
+    pattern = re.compile(ENTITY_TAG_PATTERN)
+    output_data["entity_tagging"] = output_data["form"].map(
+        lambda form: [match[0] for match in pattern.finditer(form)]
+    )
     output_data = output_data.explode("entity_tagging", ignore_index=True)
     has_entity = output_data["entity_tagging"].notna()
 
     # 개체명 ID 생성
     output_data["entity_id"] = None
-    output_data.loc[has_entity, "entity_id"] = (output_data.loc[has_entity, "sentence_id"] + ".E" + output_data.loc[has_entity].groupby("sentence_id").cumcount().add(1).astype(str))
+    if has_entity.any():
+        output_data.loc[has_entity, "entity_id"] = (output_data.loc[has_entity, "sentence_id"] + ".E" + output_data.loc[has_entity].groupby("sentence_id").cumcount().add(1).astype(str))
 
-    # 개체명 추출
-    name_pattern = r"(?s)^<(.*):\s*(?:PS|LC|OG|AF|EV|DT)\s*>$" if complete_titles else r"<(.*?):"
-    output_data["entity_name"] = output_data["entity_tagging"].astype("string").str.extract(name_pattern)
-
-    # 태그 추출
-    output_data["entity_type"] = output_data["entity_tagging"].astype("string").str.extract(r":\s*(PS|LC|OG|AF|EV|DT)\s*>$")
+    # PostgreSQL regexp_matches와 같은 캡처 그룹 및 이름 양끝 공백 제거
+    output_data[["entity_name", "entity_type"]] = (
+        output_data["entity_tagging"].astype("string").str.extract(ENTITY_TAG_PATTERN)
+    )
+    output_data["entity_name"] = output_data["entity_name"].str.strip()
 
     # 개체명 내부의 모든 공백 제거
     output_data["entity_name_no_space"] = output_data["entity_name"].str.replace(r"\s+", "", regex=True)
