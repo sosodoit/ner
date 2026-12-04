@@ -1,3 +1,4 @@
+
 # -*- coding: utf-8 -*-
 """NER 검수 화면"""
 import sys
@@ -8,7 +9,6 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from src.ner_review_app.modules.reviewer_auth import get_authenticated_reviewer, SAMPLE_REVIEWER
 
 st.set_page_config(
     page_title="NER 검수",
@@ -64,7 +64,7 @@ def home():
     # | 메뉴 | 사용할 때 |
     # | --- | --- |
     # | 검수현황 | 언론사별, 언론사·검수방식별 진행 상황을 확인할 때 사용합니다. 담당자 배정 탭에서는 조건별 배정/재배정이 필요할 때 사용합니다. |
-    # | 샘플검수 | 원본 기사 중 전체 검수 대상에 포함되지 않은 기사를 표본으로 확인할 때 사용합니다. |
+    # | 기사조회 | 원본 기사 중 전체 검수 대상에 포함되지 않은 기사를 표본으로 확인할 때 사용합니다. |
     # | 개체명목록 | 개체명의 출현 빈도를 확인할 때 사용합니다. 수정완료 결과의 재집계가 필요할 때 사용합니다. |
     # """)
 
@@ -80,6 +80,11 @@ pages = [
         "pages/2_dashboard.py",
         title="검수현황",
         icon="✍️",
+    ),
+    st.Page(
+        "pages/5_unassigned_articles.py", 
+        title="기사조회", 
+        icon="📚"
     ),
     st.Page(
         "pages/6_entity_catalog.py",
@@ -98,12 +103,10 @@ pages = [
     ),
     st.Page(
         "pages/4_batch_review.py",
-        title="일괄처리",
+        title="자동검수",
         icon="3️⃣",
     )
 ]
-if get_authenticated_reviewer() == SAMPLE_REVIEWER:
-    pages.append(st.Page("pages/5_unassigned_articles.py", title="샘플검수", icon="4️⃣"))
 
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 담당자 로그아웃 및 인증 정보 해제

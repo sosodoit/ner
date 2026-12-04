@@ -1,0 +1,204 @@
+# -*- coding: utf-8 -*-
+# ***************************************************
+# * 모듈명: 검수현황 스냅샷 조회 및 검증
+# * 작성일: 2026-12-03
+# * 설명: 검증 완료된 동일 시점의 집계 조회와 정합성 검사
+# ***************************************************
+from numbers import Integral
+from pathlib import Path
+import subprocess
+import sys
+from threading import Lock
+
+import pandas as pd
+import streamlit as st
+
+from src.config import get_postgre_connect
+
+
+JOB_LOCK = 'ner_review_dashboard_snapshot_refresh'
+
+
+@st.cache_resource
+def _refresh_process():
+    return Lock(), {'process': None}
+
+
+def dashboard_refresh_pending():
+    lock, state = _refresh_process()
+    with lock:
+        process = state['process']
+        return process is not None and process.poll() is None
+
+
+def request_dashboard_refresh():
+    """같은 앱의 중복 요청과 DB 집계 잠금을 확인한 뒤 창 없이 별도 프로세스를 시작한다."""
+    lock, state = _refresh_process()
+    with lock:
+        process = state['process']
+        if process is not None and process.poll() is None:
+            return False
+        with get_postgre_connect() as connection:
+            connection.execute('SET TRANSACTION READ ONLY')
+            connection.execute("SET LOCAL statement_timeout='3s'")
+            acquired = connection.execute(
+                'SELECT pg_try_advisory_lock(hashtextextended(%s,0))', (JOB_LOCK,)
+            ).fetchone()[0]
+            # 연결 종료 시 임시로 획득한 세션 잠금 해제. 최종 실행 잠금은 집계 프로세스가 획득.
+            if not acquired:
+                return False
+        executable = Path(sys.executable)
+        if sys.platform == 'win32':
+            executable = executable.with_name('pythonw.exe')
+        if not executable.is_file():
+            raise FileNotFoundError('백그라운드 집계용 Python 실행 파일이 없습니다.')
+        state['process'] = subprocess.Popen(
+            [str(executable), '-X', 'utf8', '-m', 'src.postgresql.insert.ner_review_dashboard_snapshot', '--refresh'],
+            cwd=Path(__file__).resolve().parents[3], stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
+            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    return True
+
+
+def load_dashboard_refresh_state():
+    """화면이 열려 있는 동안 최신 집계번호와 실행 상태만 가볍게 확인한다."""
+    with get_postgre_connect() as connection:
+        connection.execute('SET TRANSACTION READ ONLY')
+        connection.execute("SET LOCAL statement_timeout='3s'")
+        row = connection.execute("""SELECT
+            (SELECT s.snapshot_id FROM public.ner_review_dashboard_snapshot s
+             JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
+             WHERE s.schema_version=1 AND l.status='succeeded' ORDER BY s.snapshot_id DESC LIMIT 1),
+            (SELECT status FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1)
+        """).fetchone()
+    return {'snapshot_id': row[0], 'status': row[1]}
+
+
+KEY_COLUMNS = {
+    'summary': ['press'], 'methods': ['press', 'review_method'],
+    'assignments': ['press', 'assignee', 'review_method'],
+    'sample_summary': ['press'], 'dashboard_summary': ['press'],
+    'method_details': ['press', 'review_method'],
+}
+
+SUMMARY_COLUMNS = ['press', 'original_count', 'target_count', 'completed_count', 'rule_count',
+                   'rule_error_count', 'rule_normal_count', 'batch_count', 'martial_count', 'incomplete_count']
+METHOD_COLUMNS = ['press', 'review_method', 'rule_count', 'rule_error_count', 'rule_normal_count',
+                  'assigned_count', 'target_count', 'completed_count', 'error_sentences']
+DATA_COLUMNS = {
+    'summary': SUMMARY_COLUMNS,
+    'dashboard_summary': SUMMARY_COLUMNS + ['automatic_count', 'automatic_pending_count',
+                                           'automatic_pending_sentences', 'human_target_count'],
+    'methods': METHOD_COLUMNS,
+    'method_details': METHOD_COLUMNS + ['assigned_sentences', 'target_sentences', 'completed_sentences', 'rule_sentences'],
+    'assignments': ['press', 'assignee', 'review_method', 'article_count'],
+    'sample_summary': ['press', 'original_count', 'target_count', 'completed_count', 'sample_count',
+                       'postprocessed_count', 'postprocess_incomplete_count', 'unregistered_result_count',
+                       'automatic_count', 'automatic_pending_count', 'automatic_pending_sentences',
+                       'human_target_count', 'display_target_count', 'display_completed_count'],
+}
+
+
+@st.cache_data(ttl=15, max_entries=1, show_spinner=False)
+def load_dashboard_snapshot():
+    """정상 완료된 한 스냅샷의 모든 표를 함께 조회한다. 원천 집계는 실행하지 않는다."""
+    with get_postgre_connect() as connection:
+        connection.execute('SET TRANSACTION READ ONLY')
+        connection.execute("SET LOCAL statement_timeout='3s'")
+        row = connection.execute("""SELECT s.snapshot_id,s.source_as_of,s.completed_at,s.payload,s.verification,
+                (SELECT status FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1)
+            FROM public.ner_review_dashboard_snapshot s
+            JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
+            WHERE s.schema_version=1 AND l.status='succeeded'
+            ORDER BY s.snapshot_id DESC LIMIT 1""").fetchone()
+    if row is None:
+        raise ValueError('사용 가능한 검수현황 집계가 없습니다. 초기 집계가 필요합니다.')
+    snapshot_id, source_as_of, completed_at, payload, verification, refresh_status = row
+    if not all(verification.get(key) is True for key in ('source_checks', 'detail_checks', 'roundtrip_checks')):
+        raise ValueError('정합성 검증이 완료되지 않은 집계입니다.')
+    if set(payload) != set(DATA_COLUMNS):
+        raise ValueError('저장된 집계의 데이터 구성이 올바르지 않습니다.')
+    for name, columns in DATA_COLUMNS.items():
+        if not isinstance(payload[name], list) or any(set(record) != set(columns) for record in payload[name]):
+            raise ValueError(f'{name}: 저장된 집계 컬럼이 올바르지 않습니다.')
+    data = {name: pd.DataFrame(payload[name], columns=columns) for name, columns in DATA_COLUMNS.items()}
+    if verification.get('row_counts') != {name: len(frame) for name, frame in data.items()}:
+        raise ValueError('저장된 집계의 행 수가 검증 기록과 다릅니다.')
+    validate_snapshot(data)
+    data['snapshot'] = {
+        'snapshot_id': snapshot_id, 'source_as_of': source_as_of,
+        'completed_at': completed_at, 'refresh_status': refresh_status,
+    }
+    return data
+
+
+def validate_snapshot(data):
+    """집계 키·비음수 정수·기사 분할·요약과 상세의 일치를 저장 전후에 검사한다."""
+    if set(data) != set(KEY_COLUMNS):
+        raise ValueError('저장 대상 현황 데이터셋이 올바르지 않습니다.')
+    for name, keys in KEY_COLUMNS.items():
+        frame = data[name]
+        if not set(keys).issubset(frame.columns) or frame.columns.duplicated().any():
+            raise ValueError(f'{name}: 집계 키 또는 컬럼이 올바르지 않습니다.')
+        if frame[keys].isna().any().any() or frame.duplicated(keys).any():
+            raise ValueError(f'{name}: 집계 키 누락 또는 중복입니다.')
+        for key in keys:
+            if not frame[key].map(lambda value: isinstance(value, str) and bool(value.strip())).all():
+                raise ValueError(f'{name}: 집계 키 값이 올바르지 않습니다.')
+        for column in frame.columns.difference(keys):
+            if not frame[column].map(
+                lambda value: isinstance(value, Integral) and not isinstance(value, bool) and value >= 0
+            ).all():
+                raise ValueError(f'{name}.{column}: 음수·누락 또는 정수가 아닌 집계값입니다.')
+
+    if data['summary'].empty or data['dashboard_summary'].empty:
+        raise ValueError('원본 기사 현황이 비어 있어 집계를 공개할 수 없습니다.')
+    for name in ('summary', 'dashboard_summary'):
+        frame = data[name]
+        if not (
+            (frame.completed_count + frame.incomplete_count == frame.target_count)
+            & (frame.completed_count <= frame.target_count)
+            & (frame.target_count <= frame.original_count)
+            & (frame.rule_error_count + frame.rule_normal_count == frame.rule_count)
+        ).all():
+            raise ValueError(f'{name}: 원본·대상·완료·판정 합계가 일치하지 않습니다.')
+
+    sample = data['sample_summary'].set_index('press').sort_index()
+    if not (
+        (sample.original_count == sample.target_count + sample.sample_count)
+        & (sample.sample_count == sample.postprocessed_count
+           + sample.postprocess_incomplete_count + sample.unregistered_result_count)
+        & (sample.completed_count <= sample.target_count)
+    ).all():
+        raise ValueError('원본·검수대상·샘플 및 후처리 분할이 일치하지 않습니다.')
+    summary = data['summary'].set_index('press').sort_index()
+    dashboard = data['dashboard_summary'].set_index('press').sort_index()
+    pd.testing.assert_frame_equal(
+        summary[['original_count', 'target_count', 'completed_count']],
+        sample[['original_count', 'target_count', 'completed_count']], check_dtype=False,
+    )
+    for display, source in (
+        ('original_count', 'original_count'), ('target_count', 'display_target_count'),
+        ('completed_count', 'display_completed_count'), ('automatic_count', 'automatic_count'),
+        ('automatic_pending_count', 'automatic_pending_count'),
+        ('automatic_pending_sentences', 'automatic_pending_sentences'),
+        ('human_target_count', 'human_target_count'),
+    ):
+        pd.testing.assert_series_equal(dashboard[display], sample[source], check_names=False, check_dtype=False)
+    fixed = ['original_count', 'rule_count', 'rule_error_count', 'rule_normal_count',
+             'batch_count', 'martial_count']
+    pd.testing.assert_frame_equal(summary[fixed], dashboard[fixed], check_dtype=False)
+
+    methods = data['methods'].set_index(['press', 'review_method']).sort_index()
+    details = data['method_details'].set_index(['press', 'review_method']).sort_index()
+    pd.testing.assert_frame_equal(methods, details[list(methods.columns)], check_dtype=False)
+    for name in ('methods', 'method_details'):
+        frame = data[name]
+        if not ((frame.completed_count <= frame.target_count)
+                & (frame.target_count <= frame.assigned_count)).all():
+            raise ValueError(f'{name}: 방식별 기사 수 범위가 올바르지 않습니다.')
+    if not ((details.completed_sentences <= details.target_sentences)
+            & (details.target_sentences <= details.assigned_sentences)).all():
+        raise ValueError('방식별 대상·완료 문장 수 범위가 올바르지 않습니다.')
+

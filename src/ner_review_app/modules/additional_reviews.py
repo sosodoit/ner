@@ -9,7 +9,8 @@ import streamlit as st
 
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
-from src.ner_review_app.modules.review_statistics import load_review_data
+from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
+from src.ner_review_app.modules.review_snapshot import lock_and_check, advance_snapshot, invalidate_sentence, snapshot_expression
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -62,7 +63,9 @@ def load_added_review_sentences(press, doc_id, version=None):
     with get_postgre_connect() as conn:
         conn.execute("SET TRANSACTION READ ONLY")
         return conn.execute(f"""
-            SELECT a.*, a.xmin::text AS row_version, a.change_log -> -1 AS last_change,
+            SELECT a.*, a.xmin::text AS row_version,
+                   {snapshot_expression('a.press','a.doc_id','a.sentence_id')} AS review_snapshot,
+                   a.change_log -> -1 AS last_change,
                    EXISTS (SELECT 1 FROM public.ner_documents n
                            WHERE n.publisher=a.press AND n.doc_id=a.doc_id AND n.sentence_id=a.sentence_id
                              AND n.data_version=a.data_version AND n.form=a.original_form) AS is_source_version
@@ -72,13 +75,14 @@ def load_added_review_sentences(press, doc_id, version=None):
         """, params).fetchall()
 
 
-def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False):
+def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False, operation='추가검수 수정'):
     """조회 시점의 행만 갱신하여 다른 담당자·자동처리의 변경 덮어쓰기 방지."""
     if status not in ("완료", "미완료"):
         raise ValueError("검수 상태를 확인하세요.")
     if not reviewer or not isinstance(modified_form, str):
         raise ValueError("담당자와 수정문을 확인하세요.")
     with get_postgre_connect() as conn:
+        snapshot = lock_and_check(conn,row,'add')
         source = conn.execute("""
             SELECT data_version FROM public.ner_documents
             WHERE publisher = %s AND doc_id = %s AND sentence_id = %s AND form = %s AND data_version = %s
@@ -86,7 +90,7 @@ def save_added_review(row, modified_form, status, reviewer, *, allow_insert=Fals
         """, (row["press"], row["doc_id"], row["sentence_id"], row["original_form"], row["data_version"])).fetchone()
         if not source or source["data_version"] != row["data_version"]:
             raise ValueError("원본 데이터버전과 일치하지 않습니다. 기존 행은 통합 승인 후 수정할 수 있습니다.")
-        history = json.dumps({"작업": "추가검수 수정", "작업자": reviewer,
+        history = json.dumps({"작업": operation, "작업자": reviewer,
                               "검수문": modified_form, "이후상태": status,
                               "검수실행버전": row.get("review_data_version")}, ensure_ascii=False)
         if allow_insert and row.get("row_version") is None:
@@ -117,19 +121,23 @@ def save_added_review(row, modified_form, status, reviewer, *, allow_insert=Fals
                 UPDATE public.ner_human_review_add a
                 SET modified_form = %s, review_status = %s,
                     is_modified = (%s IS DISTINCT FROM COALESCE(original_form, '')),
-                    assignee = %s,
+                    assignee = CASE WHEN %s IN ('김소희','김주영') THEN a.assignee ELSE %s END,
                     updated_at = CASE WHEN %s = '완료' THEN CURRENT_TIMESTAMP ELSE NULL END,
                     change_log = COALESCE(change_log, '[]'::jsonb) || jsonb_build_array(
                         %s::jsonb || jsonb_build_object('시각', now(), '이전값', to_jsonb(a) - 'change_log'))
                 WHERE data_version = %s AND press = %s AND doc_id = %s AND sentence_id = %s
                   AND xmin::text = %s
+                  AND %s IN (a.assignee, '김소희', '김주영')
                 RETURNING xmin::text AS row_version
-            """, (modified_form, status, modified_form, reviewer, status, history, row["data_version"],
-                  row["press"], row["doc_id"], row["sentence_id"], row["row_version"])).fetchone()
+            """, (modified_form, status, modified_form, reviewer, reviewer, status, history, row["data_version"],
+                  row["press"], row["doc_id"], row["sentence_id"], row["row_version"], reviewer)).fetchone()
             if saved is None:
-                raise ValueError("다른 작업에서 이 문장이 변경되었습니다. 기사를 다시 불러온 뒤 확인하세요.")
+                raise ValueError("다른 작업에서 이 문장이 변경되었거나 담당자가 달라 저장할 수 없습니다. 기사를 다시 불러온 뒤 확인하세요.")
+    advance_snapshot(row,snapshot,'add',saved['row_version'])
+    invalidate_sentence(row,reviewer)
     load_added_review_scopes.clear()
     load_review_data.clear()
+    load_method_data.clear()
     for assignee in {row.get("assignee"), reviewer}:
         invalidate_review_rows(row["press"], assignee, [row["doc_id"]])
     return saved["row_version"]

@@ -4,6 +4,7 @@
 # 기본 설정 - 라이브러리 및 데이터베이스 연결 모듈
 #---------------------------------------------------------------------------------------------------------
 import os
+from contextlib import nullcontext
 from psycopg import sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
@@ -287,10 +288,11 @@ def load_pending_articles(press, limit=100):
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 기사별 개체명 목록 재집계
 #---------------------------------------------------------------------------------------------------------
-def refresh_article(doc_id, password):
+def refresh_article(doc_id, password, *, connection=None, allow_unmodified=False):
     if not check_admin_password(password):
         raise ValueError("관리 비밀번호가 올바르지 않습니다.")
-    with get_postgre_connect() as conn:
+    # 연결을 전달하는 일괄 작업은 바깥의 기사별 트랜잭션에서 커밋한다.
+    with (nullcontext(connection) if connection is not None else get_postgre_connect()) as conn:
         with conn.cursor() as cursor:
             #---------------------------------------------------------------------------------------------------------
             # 기사 재집계 - 동시 처리 방지 및 수정완료 원본 확인
@@ -308,7 +310,7 @@ def refresh_article(doc_id, password):
                 """,
                 (doc_id, doc_id),
             ).fetchone()["valid"]
-            if not valid:
+            if not valid and not allow_unmodified:
                 raise ValueError("수정완료된 검수 문장이 있는 기사만 재집계할 수 있습니다.")
             source_exists = cursor.execute(
                 "SELECT EXISTS (SELECT 1 FROM public.ner_documents WHERE doc_id = %s) AS exists",

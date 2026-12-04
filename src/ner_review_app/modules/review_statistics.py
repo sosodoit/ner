@@ -31,37 +31,94 @@ def load_original_counts():
         """)
 
 
+METHOD_QUERY = f"""
+    WITH {REVIEW_SCOPE_CTES}, method_articles AS (
+        SELECT s.press, s.doc_id, s.review_method,
+               BOOL_AND(s.review_status IS NOT DISTINCT FROM '완료') FILTER (
+                   WHERE s.review_method <> 'LLM검수' OR (r.final_result = 'error' AND s.human_error)
+               ) AS completed,
+               COUNT(*) FILTER (WHERE r.final_result = 'error' AND s.human_error) AS error_sentences,
+               COUNT(*) AS assigned_sentences,
+               COUNT(*) FILTER (
+                   WHERE s.review_method <> 'LLM검수' OR (r.final_result = 'error' AND s.human_error)
+               ) AS target_sentences,
+               COUNT(*) FILTER (
+                   WHERE (s.review_method <> 'LLM검수' OR (r.final_result = 'error' AND s.human_error))
+                     AND s.review_status IS NOT DISTINCT FROM '완료'
+               ) AS completed_sentences
+        FROM review_sentences s
+        LEFT JOIN rule_articles r USING (press, doc_id)
+        GROUP BY s.press, s.doc_id, s.review_method
+    ), rule_counts AS (
+        SELECT press, COUNT(*) AS rule_count,
+               COUNT(*) FILTER (WHERE final_result = 'error') AS rule_error_count,
+               COUNT(*) FILTER (WHERE final_result = 'normal') AS rule_normal_count
+        FROM rule_articles GROUP BY press
+    ), rule_sentence_counts AS (
+        SELECT press,COUNT(DISTINCT (data_version,doc_id,sentence_id)) AS rule_sentences
+        FROM review_sentences WHERE rule_detected GROUP BY press
+    )
+    SELECT press, review_method, rule_count, rule_error_count, rule_normal_count, COUNT(*) AS assigned_count,
+           COUNT(*) FILTER (WHERE completed IS NOT NULL) AS target_count,
+           COUNT(*) FILTER (WHERE completed) AS completed_count,
+           SUM(error_sentences)::bigint AS error_sentences,
+           SUM(assigned_sentences)::bigint AS assigned_sentences,
+           SUM(target_sentences)::bigint AS target_sentences,
+           SUM(completed_sentences)::bigint AS completed_sentences,
+           COALESCE(MAX(rule_sentences),0)::bigint AS rule_sentences
+    FROM method_articles LEFT JOIN rule_counts USING (press)
+    LEFT JOIN rule_sentence_counts USING (press)
+    GROUP BY press, review_method, rule_count, rule_error_count, rule_normal_count ORDER BY press, review_method
+"""
+
+
+@st.cache_data(ttl=900, max_entries=32, show_spinner=False)
+def load_method_data(press=None):
+    with get_postgre_connect() as connection, connection.cursor() as cursor:
+        cursor.execute("SET TRANSACTION READ ONLY")
+        return _fetch_dataframe(cursor, METHOD_QUERY, (press, None, None))
+
+
 #---------------------------------------------------------------------------------------------------------
 # 데이터 조회 - 검수 현황 및 담당자 배정 집계
 #---------------------------------------------------------------------------------------------------------
 @st.cache_data(ttl=900, show_spinner=False)
 def load_review_data():
-    #---------------------------------------------------------------------------------------------------------
-    # 집계 쿼리 - 검수방식별 대상 및 완료 기사
-    #---------------------------------------------------------------------------------------------------------
-    method_query = f"""
-        WITH {REVIEW_SCOPE_CTES}, method_articles AS (
-            SELECT s.press, s.doc_id, s.review_method,
+    with get_postgre_connect() as connection:
+        connection.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        return collect_review_data(connection)
+
+
+def collect_review_data(connection):
+    """호출자가 관리하는 동일 DB 스냅샷에서 기존 현황과 교차 검증 결과를 계산한다."""
+    # 처음에는 기사 단위만 집계한다. 상세 문장 집계는 언론사를 선택한 뒤 조회한다.
+    method_query = """
+        WITH method_articles AS (
+            SELECT s.press,s.doc_id,s.review_method,
                    BOOL_AND(s.review_status IS NOT DISTINCT FROM '완료') FILTER (
-                       WHERE s.review_method <> 'LLM검수' OR (r.final_result = 'error' AND s.human_error)
+                       WHERE s.review_method <> 'LLM검수' OR (r.final_result='error' AND s.human_error)
                    ) AS completed,
-                   COUNT(*) FILTER (WHERE r.final_result = 'error' AND s.human_error) AS error_sentences
-            FROM review_sentences s
-            LEFT JOIN rule_articles r USING (press, doc_id)
-            GROUP BY s.press, s.doc_id, s.review_method
+                   COUNT(*) FILTER (WHERE r.final_result='error' AND s.human_error) AS error_sentences
+            FROM review_sentences s LEFT JOIN rule_articles r USING(press,doc_id)
+            GROUP BY s.press,s.doc_id,s.review_method
         ), rule_counts AS (
-            SELECT press, COUNT(*) AS rule_count,
-                   COUNT(*) FILTER (WHERE final_result = 'error') AS rule_error_count,
-                   COUNT(*) FILTER (WHERE final_result = 'normal') AS rule_normal_count
+            SELECT press,COUNT(*) AS rule_count,
+                   COUNT(*) FILTER (WHERE final_result='error') AS rule_error_count,
+                   COUNT(*) FILTER (WHERE final_result='normal') AS rule_normal_count
             FROM rule_articles GROUP BY press
         )
-        SELECT press, review_method, rule_count, rule_error_count, rule_normal_count, COUNT(*) AS assigned_count,
+        SELECT press,review_method,rule_count,rule_error_count,rule_normal_count,
+               COUNT(*) AS assigned_count,
                COUNT(*) FILTER (WHERE completed IS NOT NULL) AS target_count,
                COUNT(*) FILTER (WHERE completed) AS completed_count,
                SUM(error_sentences)::bigint AS error_sentences
-        FROM method_articles LEFT JOIN rule_counts USING (press)
-        GROUP BY press, review_method, rule_count, rule_error_count, rule_normal_count ORDER BY press, review_method
+        FROM method_articles LEFT JOIN rule_counts USING(press)
+        GROUP BY press,review_method,rule_count,rule_error_count,rule_normal_count
+        ORDER BY press,review_method
     """
+    #---------------------------------------------------------------------------------------------------------
+    # 집계 쿼리 - 검수방식별 대상 및 완료 기사
+    #---------------------------------------------------------------------------------------------------------
     #---------------------------------------------------------------------------------------------------------
     # 집계 쿼리 - 원천 판정 기준 교차 확인
     #---------------------------------------------------------------------------------------------------------
@@ -110,8 +167,8 @@ def load_review_data():
     #---------------------------------------------------------------------------------------------------------
     # 집계 쿼리 - 전체검수대상 밖 원본 기사의 후처리 현황
     #---------------------------------------------------------------------------------------------------------
-    sample_query = f"""
-        WITH {REVIEW_TARGET_CTES}, original_articles AS (
+    sample_query = """
+        WITH original_articles AS (
             SELECT DISTINCT publisher AS press, doc_id FROM public.ner_documents
         ), latest_added_sentences AS (
             SELECT DISTINCT ON (a.press, a.doc_id, a.sentence_id)
@@ -121,7 +178,8 @@ def load_review_data():
                      a.updated_at DESC NULLS LAST, a.data_version DESC
         ), postprocessed_articles AS (
             SELECT a.press, a.doc_id,
-                   BOOL_AND(a.review_status IS NOT DISTINCT FROM '완료') AS completed
+                   BOOL_AND(a.review_status IS NOT DISTINCT FROM '완료') AS completed,
+                   COUNT(*) FILTER (WHERE a.review_status IS DISTINCT FROM '완료') AS pending_sentences
             FROM latest_added_sentences a
             GROUP BY a.press, a.doc_id
         ), nonbatch_articles AS (
@@ -148,6 +206,7 @@ def load_review_data():
                ) AS unregistered_result_count,
                COUNT(*) FILTER (WHERE a.completed OR b.doc_id IS NOT NULL) AS automatic_count,
                COUNT(*) FILTER (WHERE a.doc_id IS NOT NULL AND NOT a.completed) AS automatic_pending_count,
+               COALESCE(SUM(a.pending_sentences),0)::bigint AS automatic_pending_sentences,
                COUNT(n.doc_id) AS human_target_count,
                COUNT(*) FILTER (
                    WHERE n.doc_id IS NOT NULL OR (a.doc_id IS NOT NULL AND NOT a.completed)
@@ -166,13 +225,30 @@ def load_review_data():
     #---------------------------------------------------------------------------------------------------------
     # 데이터 조회 - 동일 시점의 검수 현황 및 배정 결과
     #---------------------------------------------------------------------------------------------------------
-    with get_postgre_connect() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            methods = _fetch_dataframe(cursor, method_query, (None, None, None))
-            expected = _fetch_dataframe(cursor, check_query, (HUMAN_REVIEW_METHOD,))
-            assignments = _fetch_dataframe(cursor, assignment_query)
-            sample_summary = _fetch_dataframe(cursor, sample_query, (None, None, None))
+    with connection.cursor() as cursor:
+        # 같은 문장·기사 판정을 두 현황에서 재사용한다.
+        combined = _fetch_dataframe(cursor, f"""WITH {REVIEW_TARGET_CTES},
+            method_stats AS ({method_query}), sample_stats AS ({sample_query})
+            SELECT 'methods' AS kind,to_jsonb(m) AS value FROM method_stats m
+            UNION ALL
+            SELECT 'sample',to_jsonb(s) FROM sample_stats s
+        """, (None,None,None))
+        rows = combined.itertuples(index=False, name=None)
+        grouped = {'methods': [], 'sample': []}
+        for kind, value in rows:
+            grouped[kind].append(value)
+        methods = pd.DataFrame(grouped['methods'], columns=[
+            'press','review_method','rule_count','rule_error_count','rule_normal_count',
+            'assigned_count','target_count','completed_count','error_sentences',
+        ])
+        sample_summary = pd.DataFrame(grouped['sample'], columns=[
+            'press','original_count','target_count','completed_count','sample_count',
+            'postprocessed_count','postprocess_incomplete_count','unregistered_result_count',
+            'automatic_count','automatic_pending_count','automatic_pending_sentences',
+            'human_target_count','display_target_count','display_completed_count',
+        ])
+        expected = _fetch_dataframe(cursor, check_query, (HUMAN_REVIEW_METHOD,))
+        assignments = _fetch_dataframe(cursor, assignment_query)
 
     # 고유 검수대상과 샘플대상이 원본 전체를 빠짐없이 분할하는지 확인한다.
     if not (
@@ -210,7 +286,7 @@ def load_review_data():
     # 기존 대상·샘플 경계는 보존하고 관리자 화면에만 별도 집계 적용
     dashboard_summary = summary.copy()
     display_counts = sample_summary.set_index("press")
-    for column in ("automatic_count", "automatic_pending_count", "human_target_count"):
+    for column in ("automatic_count", "automatic_pending_count", "automatic_pending_sentences", "human_target_count"):
         dashboard_summary[column] = display_counts[column]
     dashboard_summary["target_count"] = display_counts["display_target_count"]
     dashboard_summary["completed_count"] = display_counts["display_completed_count"]
@@ -235,3 +311,4 @@ def load_review_data():
 def refresh_dashboard():
     load_original_counts.clear()
     load_review_data.clear()
+    load_method_data.clear()

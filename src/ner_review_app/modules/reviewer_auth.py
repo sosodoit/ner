@@ -19,6 +19,11 @@ REVIEWER_CREDENTIAL_ENV_PREFIX = "NER_REVIEWER_"
 REVIEWER_QUERY_PARAM = "reviewer"
 REVIEWER_TOKEN_QUERY_PARAM = "reviewer_token"
 SAMPLE_REVIEWER = "김소희"
+REVIEW_ADMINS = ("김소희", "김주영")
+
+
+def is_review_admin(reviewer):
+    return reviewer in REVIEW_ADMINS
 
 
 def get_reviewer_credentials():

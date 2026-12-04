@@ -19,8 +19,13 @@ from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_en
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, METHOD_DISPLAY_NAMES, REVIEW_SCOPE_CTES
-from src.ner_review_app.modules.review_statistics import load_review_data
+from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
 from src.ner_review_app.modules.additional_reviews import save_added_review
+from src.ner_review_app.modules.article_reviews import press_from_id
+from src.ner_review_app.modules.review_snapshot import snapshot_expression, save_human_review
+from src.ner_review_app.modules.review_comparison import comparison_forms, highlighted_form as highlighted_entity_form
+from src.ner_review_app.modules.review_completion import review_article_complete, select_after_completion
+from src.ner_review_app.modules.review_reasons import load_review_reasons, review_reason_key, render_review_assistant, render_review_reference_styles
 from src.ner_review_app.modules._article_list_state import get_article_list_state, remember_article_filters, render_article_selector
 
 
@@ -291,26 +296,27 @@ def convert_batch_form(form, matches=(), selected_entity=None):
     return TAGGED_ENTITY_PATTERN.sub(replace_tag, form)
 
 
-def apply_batch_processing(sentence_keys, grouped, selected_entity=None):
-    changed_count = 0
-    for sentence_key in sentence_keys:
-        item = grouped[sentence_key]
-        modified_key = review_widget_key("modified_form", sentence_key)
-        status_key = review_widget_key("review_status", sentence_key)
-        current_form = get_modified_form(sentence_key, item)
-        converted_form = convert_batch_form(current_form, item.get("matches", set()), selected_entity)
-        if converted_form != current_form:
-            st.session_state[review_value_key(sentence_key)] = converted_form
-            st.session_state[modified_key] = converted_form
-            st.session_state[status_key] = "미완료"
-            st.session_state[review_widget_key("batch_pending", sentence_key)] = st.session_state.get("rule_filter_key")
-            changed_count += 1
-
-    st.session_state["batch_processing_message"] = (
-        f"{changed_count:,}개 문장을 일괄처리했습니다. 내용을 확인한 후 일괄저장을 눌러주세요."
-    )
-
-
+# def apply_batch_processing(sentence_keys, grouped, selected_entity=None):
+#     changed_count = 0
+#     for sentence_key in sentence_keys:
+#         item = grouped[sentence_key]
+#         modified_key = review_widget_key("modified_form", sentence_key)
+#         status_key = review_widget_key("review_status", sentence_key)
+#         current_form = get_modified_form(sentence_key, item)
+#         converted_form = convert_batch_form(current_form, item.get("matches", set()), selected_entity)
+#         if converted_form != current_form:
+#             st.session_state[review_value_key(sentence_key)] = converted_form
+#             st.session_state[modified_key] = converted_form
+#             st.session_state[status_key] = "미완료"
+#             st.session_state[review_widget_key("batch_pending", sentence_key)] = st.session_state.get("rule_filter_key")
+#             changed_count += 1
+#
+#     st.session_state["batch_processing_message"] = (
+#         f"{changed_count:,}개 문장을 일괄처리했습니다. 내용을 확인한 후 일괄저장을 눌러주세요."
+#     )
+#
+#
+#
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 수정완료 및 이상없음 처리
 #---------------------------------------------------------------------------------------------------------
@@ -395,12 +401,14 @@ def save_review_page(review_updates, assignee, status_changed=True):
           AND press = %s
           AND doc_id = %s
           AND sentence_id = %s
-          AND assignee = %s
+          AND %s IN (assignee, '김소희', '김주영')
     """
 
     with get_postgre_connect() as conn:
         with conn.cursor() as cursor:
             cursor.executemany(query, [(*update, assignee) for update in review_updates])
+            if cursor.rowcount != len(review_updates):
+                raise ValueError("담당자가 변경되었거나 문장이 없어 저장하지 못했습니다. 다시 조회하세요.")
     for press in {update[5] for update in review_updates}:
         invalidate_review_rows(
             press, assignee, {update[6] for update in review_updates if update[5] == press},
@@ -408,6 +416,7 @@ def save_review_page(review_updates, assignee, status_changed=True):
         )
     if status_changed:
         load_review_data.clear()
+        load_method_data.clear()
 
 
 def save_review_item(item, assignee, modified_form, review_status):
@@ -415,22 +424,9 @@ def save_review_item(item, assignee, modified_form, review_status):
         save_review_add_item(item, assignee, modified_form, review_status)
         return
 
-    save_review_page(
-        [
-            (
-                modified_form,
-                review_status,
-                modified_form,
-                review_status,
-                item["data_version"],
-                item["press"],
-                item["doc_id"],
-                item["sentence_id"],
-            )
-        ],
-        assignee,
-        status_changed=item.get("review_status") != review_status,
-    )
+    row = dict(item,row_version=item.get('human_row_version'))
+    item['human_row_version'] = save_human_review(row,modified_form,review_status,assignee)
+    item['review_snapshot'] = row['review_snapshot']
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -443,8 +439,10 @@ def save_review_add_item(item, assignee, modified_form, review_status):
     item["additional_row_version"] = save_added_review(
         storage_row, modified_form, review_status, assignee, allow_insert=True,
     )
+    item['review_snapshot'] = storage_row['review_snapshot']
     invalidate_review_rows(item["press"], assignee, [item["doc_id"]], status_changed=False)
     load_review_data.clear()
+    load_method_data.clear()
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -465,6 +463,35 @@ def save_review_draft(item, assignee, review_method=None):
         review_status = "미완료"
         st.session_state[status_key] = review_status
     save_review_item(item, assignee, modified_form, review_status)
+
+
+def submit_review_sentence(item, reviewer, method, modified_key, no_issue, position, completion_status):
+    sentence_key = (item['data_version'], item['doc_id'], item['sentence_id'])
+    form = st.session_state[modified_key]
+    st.session_state[review_value_key(sentence_key)] = form
+    error_key = review_widget_key('submit_error', sentence_key)
+    failure_key = review_widget_key('submit_failed', sentence_key)
+    st.session_state.pop(failure_key, None)
+    changed = is_modified_form(form, item['original_form'])
+    if changed == no_issue:
+        st.session_state[error_key] = '수정한 문장은 수정완료를, 수정하지 않은 문장은 이상없음을 눌러주세요.'
+        return
+    try:
+        save_review_item(item, reviewer, form, '완료')
+    except Exception as exc:
+        st.session_state[error_key] = str(exc)
+        st.session_state[failure_key] = True
+        return
+    st.session_state[review_widget_key('review_status', sentence_key)] = '완료'
+    st.session_state.pop(error_key, None)
+    position.pop('completion_check_failed_doc_id', None)
+    if completion_status == '미완료':
+        try:
+            if review_article_complete(item['press'], item['doc_id'], reviewer, method):
+                position['completed_doc_id'] = item['doc_id']
+        except Exception:
+            position['completion_check_failed_doc_id'] = item['doc_id']
+            st.session_state[error_key] = '문장은 저장되었습니다. 기사 완료 여부를 확인하지 못해 현재 기사에 머무릅니다.'
 
 #---------------------------------------------------------------------------------------------------------
 # 데이터 조회 - 언론사별 데이터 버전
@@ -702,7 +729,7 @@ def review_list_ctes(
 
     # 검색·오류유형·개체 필터로 숨겨진 문장까지 포함해 기사 완료 여부를 판단한다.
     params.append(assignee)
-    filters = ["s.assignee = %s"]
+    filters = ["%s IN (s.assignee, '김소희', '김주영')"]
     params.append(assignee)
     if review_method == HUMAN_REVIEW_METHOD and response_review_status != "전체":
         filters.append("s.final_result = %s")
@@ -736,7 +763,7 @@ def review_list_ctes(
             SELECT eligible.*,
                    BOOL_AND(review_status IS NOT DISTINCT FROM '완료')
                        OVER (PARTITION BY press, doc_id) AS article_completed
-            FROM eligible WHERE assignee = %s
+            FROM eligible WHERE %s IN (assignee, '김소희', '김주영')
         ), filtered AS (
             SELECT s.* FROM assigned_article_status s
             WHERE {" AND ".join(filters)}
@@ -884,6 +911,8 @@ def fetch_review_details(
     query = f"""
         WITH {scope_ctes}
         SELECT s.*, h.original_form, h.modified_form, h.is_modified,
+               h.xmin::text AS human_row_version,
+               {snapshot_expression('s.press','s.doc_id','s.sentence_id')} AS review_snapshot,
                h.change_log -> -1 AS last_change,
                r.entity_id, r.entity_tagging, {rule_types} AS response_error_types,
                d.detected_entities, d.candidate_rule_ids, d.tagging_error_result, d.tagging_merge_result
@@ -1017,6 +1046,9 @@ def fetch_article_sentences(
             target.data_version AS data_version,
             n.data_version AS source_data_version,
             a.xmin::text AS additional_row_version,
+            h.xmin::text AS human_row_version,
+            {snapshot_expression('target.press','n.doc_id','n.sentence_id')} AS review_snapshot,
+            a.assignee AS additional_assignee,
             target.press AS press,
             n.doc_id AS doc_id,
             n.sentence_id AS sentence_id,
@@ -1035,7 +1067,7 @@ def fetch_article_sentences(
                     WHERE h0.data_version = target.data_version
                       AND h0.press = target.press
                       AND h0.doc_id = n.doc_id
-                      AND h0.assignee = target.assignee
+                      AND target.assignee IN (h0.assignee, '김소희', '김주영')
                 )
             ) AS review_method,
             CASE WHEN h.sentence_id IS NOT NULL THEN h.review_status ELSE a.review_status END AS review_status,
@@ -1059,7 +1091,7 @@ def fetch_article_sentences(
          AND h.press = target.press
          AND h.doc_id = n.doc_id
          AND h.sentence_id = n.sentence_id
-         AND h.assignee = target.assignee
+         AND target.assignee IN (h.assignee, '김소희', '김주영')
         LEFT JOIN review_sentences s
           ON s.data_version = h.data_version AND s.press = h.press
          AND s.doc_id = h.doc_id AND s.sentence_id = h.sentence_id
@@ -1110,6 +1142,9 @@ def group_sentences(rows, selected_rules):
                 "data_version": data_version,
                 "source_data_version": row.get("source_data_version"),
                 "additional_row_version": row.get("additional_row_version"),
+                "human_row_version": row.get("human_row_version"),
+                "review_snapshot": row.get("review_snapshot"),
+                "additional_assignee": row.get("additional_assignee"),
                 "press": press,
                 "doc_id": doc_id,
                 "sentence_id": sentence_id,
@@ -1222,10 +1257,10 @@ def get_decision_highlights(decision):
 #---------------------------------------------------------------------------------------------------------
 # 화면 구성 - 검출 룰과 수정 제안의 원문 강조
 #---------------------------------------------------------------------------------------------------------
-def highlighted_form_with_decision(form, matches, decision_highlights, references=(), show_rule_patterns=False):
-    """검수 대상 우선 강조에 기존 의심 밑줄과 수정 제안 테두리를 함께 표시한다."""
+def highlighted_form_with_decision(form, matches, decision_highlights, references=(), show_rule_patterns=False, changed_ranges=None):
+    """검수 대상 강조와 의심 밑줄 및 수정 전후 차이를 표시한다."""
     form = form or ""
-    if not references and not decision_highlights:
+    if not references and not decision_highlights and changed_ranges is None:
         return highlighted_form(form, matches)
 
     annotations = [
@@ -1233,7 +1268,7 @@ def highlighted_form_with_decision(form, matches, decision_highlights, reference
         for entity, level in decision_highlights
         for match in re.finditer(re.escape(entity), form)
     ]
-    if not references or show_rule_patterns:
+    if changed_ranges is None and (not references or show_rule_patterns):
         patterns = {
             part.strip()
             for _, pattern in matches if pattern != "패턴 없음"
@@ -1250,8 +1285,9 @@ def highlighted_form_with_decision(form, matches, decision_highlights, reference
         for number, reference in enumerate(references, 1)
         for start, end in sorted(reference["positions"])
     ]
-    # 테두리는 검수 구간의 양끝에서만 나눈다. 의심도 밑줄은 그 안에서 따로 그린다.
-    boundaries = sorted({0, len(form)} | {p for start, end, _ in targets for p in (start, end)})
+    # 검수 대상과 수정 구간의 경계 안에서 의심도 밑줄을 구분한다.
+    boundaries = sorted({0, len(form)} | {p for start, end, _ in targets for p in (start, end)}
+                        | {p for start, end in changed_ranges or () for p in (start, end)})
     rendered = []
     for start, end in zip(boundaries, boundaries[1:]):
         active = [(a, b, level) for a, b, level in annotations if a < end and start < b]
@@ -1260,42 +1296,37 @@ def highlighted_form_with_decision(form, matches, decision_highlights, reference
         for left, right in zip(inner, inner[1:]):
             levels = {level for a, b, level in active if a < right and left < b}
             styles = ["background-color:#ffe08a"] if None in levels else []
+            changed = any(a < right and left < b for a, b in changed_ranges or ())
+            if changed:
+                styles.extend(("background:#fee2e2", "border-bottom:2px solid #fee2e2"))
             level = max(levels - {None}, key=SUSPICION_PRIORITY.get, default=None)
             if level:
                 styles.append(f"text-decoration:underline 3px {SUSPICION_COLORS[level]};text-underline-offset:3px")
             text = html.escape(form[left:right])
+            if changed_ranges is not None and not changed:
+                text = highlighted_entity_form(form[left:right], inline=True)
             pieces.append(f'<span style="{";".join(styles)}">{text}</span>' if styles else text)
         content = "".join(pieces)
         covering = [(a, b, n) for a, b, n in targets if a < end and start < b]
         if covering:
             numbers = sorted({n for _, _, n in covering})
-            starts = sorted({n for a, _, n in covering if a == start})
-            ends = sorted({n for _, b, n in covering if b == end})
             proposals = {
                 n: references[n - 1]["corrected_span"] for n in numbers
                 if references[n - 1]["corrected_span"] not in (None, references[n - 1]["target_span"])
             }
-            styles = ["background-color:#ffe08a"]
+            styles = ["background-color:#ffe08a"] if changed_ranges is None else []
             tooltip = ""
             if proposals:
-                styles.append("border-block:1px dashed #0F766E")
-                if proposals.keys() & set(starts):
-                    styles.append("border-inline-start:1px dashed #0F766E")
-                if proposals.keys() & set(ends):
-                    styles.append("border-inline-end:1px dashed #0F766E")
                 suggestions = " / ".join(dict.fromkeys(value or "삭제" for value in proposals.values()))
                 tooltip = f' title="수정 제안: {html.escape(suggestions)}"'
-            labels = "".join(f'<sup class="review-target-number">{n}</sup>' for n in starts)
             rendered.append(
-                f'<span data-review-target="{" ".join(map(str, numbers))}" '
-                f'data-review-start="{" ".join(map(str, starts))}" data-review-end="{" ".join(map(str, ends))}" '
-                f'style="{";".join(styles)}"{tooltip}>{labels}{content}</span>'
+                f'<span style="{";".join(styles)}"{tooltip}>{content}</span>'
             )
         else:
             rendered.append(content)
 
     return (
-        '<div style="white-space:pre-wrap; line-height:1.9; '
+        '<div style="white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.95; '
         f'font-size:16px">{"".join(rendered)}</div>'
     )
 
@@ -1369,6 +1400,7 @@ def sentence_sort_key(sentence_key):
 #---------------------------------------------------------------------------------------------------------
 # 데이터 조회
 #---------------------------------------------------------------------------------------------------------
+render_review_reference_styles()
 authenticated_assignee = authenticate_reviewer()
 show_detailed_review = False
 ner_header_placeholder = st.empty()
@@ -1379,7 +1411,6 @@ filter_prefix = "review_" + hashlib.md5(
 ).hexdigest()
 press_widget_key = f"{filter_prefix}_press"
 search_widget_key = f"{filter_prefix}_search"
-response_status_widget_key = f"{filter_prefix}_response_status"
 completion_widget_key = f"{filter_prefix}_completion"
 error_type_prefix = f"{filter_prefix}_error_type"
 entity_filter_prefix = f"{filter_prefix}_entity"
@@ -1396,7 +1427,7 @@ except Exception as exc:
 if not press_versions:
     st.info("조회 가능한 데이터가 없습니다.")
     st.stop()
-    
+
 #---------------------------------------------------------------------------------------------------------
 # 다중 선택 드롭다운
 #---------------------------------------------------------------------------------------------------------
@@ -1472,6 +1503,15 @@ search_text = st.sidebar.text_input(
     label_visibility="collapsed"
 ).strip()
 
+if article_state.get('last_id_search') != search_text:
+    article_state['last_id_search'] = search_text
+    inferred_press = press_from_id(search_text)
+    if inferred_press in press_options:
+        st.session_state[press_widget_key] = inferred_press
+        st.session_state[f'{entity_filter_prefix}_enabled'] = False
+        if requested_press:
+            st.query_params['press'] = inferred_press
+
 with st.sidebar.popover(f"언론사 ({st.session_state[press_widget_key]})", width="stretch"):
     selected_press = st.radio(
         "언론사 선택",
@@ -1485,45 +1525,29 @@ selected_press = st.session_state[press_widget_key]
 selected_review_method = page_review_method
 selected_review_method_display = METHOD_DISPLAY_NAMES[selected_review_method]
 
-response_review_needed = "전체"
 #---------------------------------------------------------------------------------------------------------
-# 사이드바 - 휴먼검수 판정 필터
+# 사이드바 - 언론사 바로 아래 오류 유형 필터
 #---------------------------------------------------------------------------------------------------------
-response_review_status = "전체"
-scope_label = selected_review_method_display
-if selected_review_method == HUMAN_REVIEW_METHOD:
-    status_labels = {
-        "전체": "전체",
-        "error": "오류",
-        "final_normal": "정상",
-    }
-    if st.session_state.get(response_status_widget_key) not in status_labels:
-        st.session_state[response_status_widget_key] = "전체"
-    response_status_label = status_labels[st.session_state[response_status_widget_key]]
-    with st.sidebar.popover(f"검수결과 ({response_status_label})", width="stretch"):
-        response_review_status = st.radio(
-            "검수판정",
-            list(status_labels),
-            format_func=status_labels.get,
-            key=response_status_widget_key,
-            label_visibility="collapsed",
-        )
-    scope_label = f"{selected_review_method_display} · {status_labels[response_review_status]}"
-
-#---------------------------------------------------------------------------------------------------------
-# 사이드바 - 검수 상태 및 오류 유형 필터
-#---------------------------------------------------------------------------------------------------------
-completion_options = ["전체", "미완료", "완료"]
-if st.session_state.get(completion_widget_key) not in completion_options:
-    st.session_state[completion_widget_key] = "전체"
-with st.sidebar.popover(f"검수상태 ({st.session_state[completion_widget_key]})", width="stretch"):
-    completion_status = st.radio("검수 상태 선택", completion_options, key=completion_widget_key, label_visibility="collapsed")
-
-filter_by_type = selected_review_method in (HUMAN_REVIEW_METHOD, BATCH_REVIEW_METHOD)
+filter_by_type = selected_review_method in (HUMAN_REVIEW_METHOD, "휴먼검수", BATCH_REVIEW_METHOD)
 selected_types = ERROR_TYPES
 if filter_by_type:
     selected_types = multi_select_filter("오류유형", ERROR_TYPES, ERROR_TYPES, ERROR_TYPE_NAMES.get, error_type_prefix)
 selected_rules = rules_for_error_types(selected_types)
+
+response_review_needed = "전체"
+#---------------------------------------------------------------------------------------------------------
+# 조회 설정 - 검수결과 전체 조회
+#---------------------------------------------------------------------------------------------------------
+response_review_status = "전체"
+scope_label = selected_review_method_display
+
+#---------------------------------------------------------------------------------------------------------
+# 사이드바 - 검수 상태 필터
+#---------------------------------------------------------------------------------------------------------
+completion_options = ["전체", "미완료", "완료"]
+if st.session_state.get(completion_widget_key) not in completion_options:
+    st.session_state[completion_widget_key] = "전체"
+completion_status = st.sidebar.radio("검수상태", completion_options, key=completion_widget_key)
 
 #---------------------------------------------------------------------------------------------------------
 # 사이드바 - 우선 검수 개체 선택
@@ -1538,7 +1562,7 @@ selected_entity = (
     if priority_entity else None
 )
 remember_article_filters(article_state, [
-    press_widget_key, search_widget_key, response_status_widget_key, completion_widget_key,
+    press_widget_key, search_widget_key, completion_widget_key,
     *(f"{error_type_prefix}_{error_type}" for error_type in ERROR_TYPES),
     *(f"{entity_filter_prefix}_{suffix}" for suffix in ("enabled", "name", "order")),
 ])
@@ -1694,7 +1718,9 @@ try:
         response_review_status,
         selected_entity,
         completion_status,
-        position.get("active_doc_id") if position.get("active_page") == offset else None,
+        (position.get('completion_check_failed_doc_id')
+         if completion_status == '미완료' and position.get('completion_check_failed_doc_id') == position.get('active_doc_id')
+         else position.get('active_doc_id') if completion_status != '미완료' and position.get('active_page') == offset else None),
     )
 except Exception as exc:
     st.error(f"검수 기사 조회 실패: {exc}")
@@ -1727,7 +1753,8 @@ st.sidebar.markdown(f'**내 검수 기사 목록 <code style="color:#475569;">{f
 
 if page_doc_ids:
     selection_key = filter_prefix + "_doc_" + hashlib.md5(f"{filter_key}|{offset}".encode("utf-8")).hexdigest()
-    with st.sidebar:
+    select_after_completion(page_doc_ids, position, offset, selection_key)
+    with st.sidebar.container(key="review_article_list"):
         selected_id = render_article_selector(page_doc_ids, position, offset, selection_key)
     versions = versions_by_doc[selected_id]
     saved_versions = position.setdefault("versions", {})
@@ -1743,9 +1770,14 @@ if page_doc_ids:
     selected_doc_key = (selected_version, selected_id)
 else:
     selected_doc_key = None
-    st.info("현재 조회 조건에 맞는 기사가 없습니다.")
+    if position.pop('completed_doc_id', None):
+        st.info("현재 조회 조건의 미완료 기사를 모두 검수했습니다.")
+    else:
+        st.info("현재 조회 조건에 맞는 기사가 없습니다.")
 
 if selected_doc_key is not None:
+    if position.get('completion_check_failed_doc_id') == selected_id:
+        st.warning('문장은 저장되었습니다. 기사 완료 여부를 확인하지 못해 현재 기사에 머무릅니다.')
     # 일괄처리만 현재 페이지 전체를 적재하고, 개별 검수는 선택 기사만 적재한다.
     detail_doc_ids = page_doc_ids if selected_review_method == BATCH_REVIEW_METHOD else [selected_id]
     try:
@@ -1803,11 +1835,11 @@ st.sidebar.markdown(
     """
     <style>
     /* 기사 목록 간격 */
-    [data-testid="stSidebar"] div[role="radiogroup"] {
+    .st-key-review_article_list div[role="radiogroup"] {
         gap: 1px;
     }
 
-    [data-testid="stSidebar"] div[role="radiogroup"] label {
+    .st-key-review_article_list div[role="radiogroup"] label {
         padding-top: 2px;
         padding-bottom: 2px;
         min-height: 26px;
@@ -1831,7 +1863,7 @@ st.sidebar.markdown(
     }
 
     /* 기사 목록 하단 여백 축소 */
-    [data-testid="stSidebar"] div[role="radiogroup"] {
+    .st-key-review_article_list div[role="radiogroup"] {
         padding-bottom: 0 !important;
         margin-bottom: -20px !important;
     }
@@ -1995,32 +2027,23 @@ def build_review_references(item):
 #---------------------------------------------------------------------------------------------------------
 # 본문 구성 - 수정 제안 및 상세 사유 표시
 #---------------------------------------------------------------------------------------------------------
-def render_response_results(references, reference_key):
-    entries = []
+def render_response_results(references):
     for number, reference in enumerate(references, start=1):
+        if number > 1:
+            st.divider()
         target = reference["target_span"] or "대상 표현 없음"
         corrected = reference["corrected_span"]
         suggestion = corrected or "삭제" if corrected is not None else "수정 제안 없음"
-        summary = (
-            f'<span class="review-reference-label">{number}. 검수대상</span>'
-            f'<span class="review-reference-value">{html.escape(target)}</span>'
-            '<span class="review-reference-label">수정제안</span>'
-            f'<span class="review-reference-value">{html.escape(suggestion)}</span>'
-        )
+        st.caption("검수대상")
+        st.text(target)
+        st.caption("수정 제안")
+        st.text(suggestion)
+        st.caption("수정 사유")
         if reference["validation_failed"]:
             details_html = rule_result_html(reference["rules"]) or "룰 검출 결과 없음"
+            st.markdown(details_html, unsafe_allow_html=True)
         else:
-            details_html = html.escape(reference["reason"])
-
-        open_attribute = " open" if number == 1 else ""
-        entries.append(
-            f'<details class="review-reference-entry" name="{reference_key}" '
-            f'id="{reference_key}_{number}"{open_attribute}>'
-            f'<summary>{summary}</summary>'
-            f'<div class="review-reference-reason">{details_html}</div></details>'
-        )
-    if entries:
-        st.markdown("".join(entries), unsafe_allow_html=True)
+            st.text(reference["reason"])
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -2031,6 +2054,11 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
     modified_key = review_widget_key("modified_form", sentence_key)
     status = item.get("review_status") or "미완료"
     review_target = item.get("review_target") or "Y"
+    editable = (
+        item.get("review_storage") != "add"
+        or item.get("additional_row_version") is None
+        or authenticated_assignee in (item.get("additional_assignee"), "김소희", "김주영")
+    )
     # method_label = METHOD_DISPLAY_NAMES.get(item.get("review_method"), "참고 문장") if review_target == "Y" else "참고 문장"
     # if review_target == "Y" and item.get("review_method") == HUMAN_REVIEW_METHOD:
     #     method_label += " · 문장 " + (RESPONSE_STATUS_NAMES[item["sentence_result"]] if item.get("sentence_result") else "개체 판정 없음")
@@ -2049,14 +2077,6 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
 
     edit_key = review_widget_key("review_edit", sentence_key)
     reference_key = review_widget_key("review_references", sentence_key)
-    selection_styles = []
-    for number in range(1, len(references) + 1):
-        scope = f'[data-testid="stHorizontalBlock"]:has(#{reference_key}_{number}[open]) .st-key-{edit_key}'
-        selection_styles.extend((
-            f'{scope} [data-review-target~="{number}"] {{border-block:2px solid #0F766E !important; border-inline:0 !important;}}',
-            f'{scope} [data-review-start~="{number}"] {{border-inline-start:2px solid #0F766E !important;}}',
-            f'{scope} [data-review-end~="{number}"] {{border-inline-end:2px solid #0F766E !important;}}',
-        ))
     # 오른쪽 내용이 행 높이를 늘리지 않게 하고, 왼쪽 높이 안에서만 스크롤한다.
     st.html(f"""
         <style>
@@ -2066,53 +2086,6 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
             overflow-y: auto;
             scrollbar-gutter: stable;
         }}
-        .st-key-{reference_key} .review-reference-entry {{
-            border-bottom: 1px solid #E2E8F0;
-            font-size: 13px;
-            line-height: 1.7;
-        }}
-        .st-key-{reference_key} summary {{
-            display: block;
-            padding: 8px 2px;
-            cursor: pointer;
-            white-space: normal;
-            overflow-wrap: anywhere;
-            list-style: none;
-        }}
-        .st-key-{reference_key} .review-reference-label {{
-            display: block;
-            margin-top: 4px;
-            color: #64748B;
-            font-size: 12px;
-            font-weight: 500;
-        }}
-        .st-key-{reference_key} .review-reference-value {{
-            display: block;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-            word-break: break-word;
-        }}
-        .st-key-{reference_key} summary::before {{content: "▸ ";}}
-        .st-key-{reference_key} details[open] > summary::before {{content: "▾ ";}}
-        .st-key-{reference_key} details[open] > summary {{
-            color: #0F766E;
-            font-weight: 600;
-        }}
-        .st-key-{reference_key} summary:focus-visible {{
-            outline: 2px solid #0F766E;
-            outline-offset: -2px;
-        }}
-        .st-key-{reference_key} .review-reference-reason {{
-            padding: 0 2px 10px;
-            white-space: pre-wrap;
-            overflow-wrap: anywhere;
-        }}
-        .st-key-{edit_key} .review-target-number {{
-            color: #0F766E;
-            font-weight: 700;
-            margin-right: 2px;
-        }}
-        {"".join(selection_styles)}
         @media (max-width: 640px) {{
             .st-key-{reference_key} {{
                 contain: none;
@@ -2128,28 +2101,32 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
     edit_col, rule_col = st.columns([3, 1])
     with edit_col:
         with st.container(border=True, height="content", key=edit_key):
-            if status == "완료":
+            if st.session_state.get(review_widget_key('submit_failed', sentence_key)):
+                status_label = "저장 실패 · 입력 보존"
+            elif status == "완료":
                 completion_label = "수정완료" if item["is_modified"] else "이상없음"
-                st.success(
-                    f"문장 {idx:02d}: {sentence_id} · {completion_label}"
-                )
+                status_label = completion_label
             else:
-                st.markdown(
-                    f"`문장 {idx:02d}: {sentence_id}` "
-                    f"`검수상태: {status}`"
-                )
-                change = item["last_change"]
-                if change.get("보류사유") and (change.get("검수문") == item["modified_form"]
-                        or change.get("검수문") is None and item["modified_form"] == item["original_form"]):
-                    st.caption("미완료 사유 · " + " / ".join(change["보류사유"]))
+                status_label = "미완료 · 검수 필요"
+                # change = item["last_change"]
+                # if change.get("보류사유") and (change.get("검수문") == item["modified_form"]
+                #         or change.get("검수문") is None and item["modified_form"] == item["original_form"]):
+                #     st.caption("미완료 사유 · " + " / ".join(change["보류사유"]))
+            st.markdown(f"`문장 {idx:02d} · {sentence_id}` `{status_label}`")
             # if selected_entity and any(
             #     (tag[1].strip(), tag[2].strip()) == selected_entity
             #     for tag in TAGGED_ENTITY_PATTERN.finditer(item["original_form"])
             # ):
             #     st.caption(f"우선 검수 개체 출현: {selected_entity[0]} · {selected_entity[1]}")
             st.markdown('<div style="margin-bottom:0.35rem; font-weight:600;">원문</div>', unsafe_allow_html=True)
+            before, after = comparison_forms(
+                item['original_form'], get_modified_form(sentence_key, item),
+                original_renderer=lambda form, changes: highlighted_form_with_decision(
+                    form, (), decision_highlights, references, changed_ranges=changes,
+                ),
+            )
             st.markdown(
-                f"""<div style="min-height:100px; padding:0.75rem; border-radius:0.5rem; background-color:rgb(240, 242, 246); white-space:pre-wrap; word-break:break-word;">{highlighted_form_with_decision(item["original_form"], matches, decision_highlights, references, show_rule_patterns)}</div>""",
+                before,
                 unsafe_allow_html=True,
             )
             # if any(
@@ -2161,103 +2138,79 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
             # ):
             #     st.caption("점선 테두리는 수정 제안이 있는 구간입니다. 마우스를 올리면 제안을 볼 수 있습니다.")
             st.markdown('<div style="margin-top:0.9rem; margin-bottom:0.35rem; font-weight:600;">수정문</div>', unsafe_allow_html=True)
-            st.text_area(
-                "수정문 입력",
-                key=modified_key,
-                height=100,
-                label_visibility="collapsed",
-                on_change=save_review_draft,
-                args=(item, authenticated_assignee, selected_review_method),
-            )
-            if selected_review_method == BATCH_REVIEW_METHOD:
-                action_col, no_issue_col = st.columns(2, gap="small")
-            else:
+            st.markdown(after, unsafe_allow_html=True)
+            st.markdown("")
+            if not editable:
+                st.caption("다른 담당자에게 배정된 추가검수 문장입니다. 조회만 가능합니다.")
+            with st.form(review_widget_key('review_form', sentence_key), border=False, enter_to_submit=False):
+                st.text_area(
+                    '수정문 입력', key=modified_key, height=100,
+                    label_visibility='collapsed', disabled=not editable,
+                )
                 action_col, no_issue_col = st.columns(2)
-            with action_col:
-                st.button(
-                    "재수정완료" if status == "완료" else "수정완료",
-                    key=review_widget_key("complete_modified", sentence_key),
-                    width="stretch",
-                    on_click=mark_review_complete_if_modified,
-                    args=(
-                        status_key,
-                        modified_key,
-                        item["original_form"],
-                        item,
-                        authenticated_assignee,
-                        selected_review_method,
-                    ),
-                )
-            with no_issue_col:
-                st.button(
-                    "이상없음",
-                    key=review_widget_key("complete_no_issue", sentence_key),
-                    width="stretch",
-                    disabled=is_modified_form(
-                        get_modified_form(sentence_key, item),
-                        item["original_form"],
-                    ),
-                    on_click=mark_no_issue_if_unmodified,
-                    args=(
-                        status_key,
-                        modified_key,
-                        item["original_form"],
-                        item,
-                        authenticated_assignee,
-                        selected_review_method,
-                    ),
-                )
+                with action_col:
+                    st.form_submit_button(
+                        '재수정완료' if status == '완료' else '수정완료',
+                        key=review_widget_key('complete_modified', sentence_key), width='stretch',
+                        disabled=not editable, on_click=submit_review_sentence,
+                        args=(item, authenticated_assignee, selected_review_method, modified_key, False, position, completion_status),
+                    )
+                with no_issue_col:
+                    st.form_submit_button(
+                        '이상없음', key=review_widget_key('complete_no_issue', sentence_key), width='stretch',
+                        disabled=not editable, on_click=submit_review_sentence,
+                        args=(item, authenticated_assignee, selected_review_method, modified_key, True, position, completion_status),
+                    )
+            error = st.session_state.get(review_widget_key('submit_error', sentence_key))
+            if error:
+                st.error(error)
     with rule_col:
-        with st.container(border=True, height="stretch", key=reference_key):
-            # 검출 정보 
-            st.markdown(
-                """
-                <div style="padding-top:10px; font-size:14px; font-weight:600;">
-                    검수 참고 정보
-                </div>
-                """,
-                unsafe_allow_html=True,
-            ) 
-
-            # if any(not ref["validation_failed"] for ref in references):
-            #     st.caption("검수대상 → 수정제안 · 클릭시 상세 내용 확인 가능")
-
-            if visible_rule_matches:
-                st.markdown(
-                    rule_result_html(rule for rule, _ in visible_rule_matches),
-                    unsafe_allow_html=True,
-                )
-            decision = (
-                filter_decision_types(item.get("decision", {}), selected_types)
-                if show_detailed_review and (matches or references) else {}
-            )
-            if has_decision_result(decision):
-                decision_results = []
-                for label, key in (
-                    ("태그 오류", "tagging_error_result"),
-                    ("태깅 병합 오류", "tagging_merge_result"),
-                ):
-                    result = decision.get(key)
-                    result_level = normalize_suspicion_level(result)
-                    if result_level:
-                        decision_results.append((result_level, label))
-
-                for result_level, label in sorted(
-                    decision_results,
-                    key=lambda value: SUSPICION_PRIORITY[value[0]],
-                    reverse=True,
-                ):
+        with st.container(border=False, height="stretch", key=reference_key):
+            with (
+                st.expander("애니알어시스턴트(수습)", expanded=False, key=reference_key + "_original"),
+                st.chat_message("저는 의심되는 내용을 말씀드려요. 정확하진 않아요.", avatar=":material/smart_toy:"),
+            ):
+                st.caption("저는 의심되는 내용을 말씀드려요. 정확하진 않아요.")
+                # st.divider()
+                if visible_rule_matches:
                     st.markdown(
-                        f'<div style="font-size:13px; padding:2px 0;">'
-                        f'{html.escape(label)}가 의심됩니다. '
-                        f'<span style="color:{SUSPICION_COLORS[result_level]}; font-weight:600;">'
-                        f'의심도: {SUSPICION_LABELS[result_level]}</span></div>',
+                        rule_result_html(rule for rule, _ in visible_rule_matches),
                         unsafe_allow_html=True,
                     )
+                decision = (
+                    filter_decision_types(item.get("decision", {}), selected_types)
+                    if show_detailed_review and (matches or references) else {}
+                )
+                if has_decision_result(decision):
+                    decision_results = []
+                    for label, key in (
+                        ("태그 오류", "tagging_error_result"),
+                        ("태깅 병합 오류", "tagging_merge_result"),
+                    ):
+                        result = decision.get(key)
+                        result_level = normalize_suspicion_level(result)
+                        if result_level:
+                            decision_results.append((result_level, label))
 
-            render_response_results(references, reference_key)
-            if not visible_rule_matches and not has_decision_result(decision) and not references:
-                st.caption("해당 없음")
+                    for result_level, label in sorted(
+                        decision_results,
+                        key=lambda value: SUSPICION_PRIORITY[value[0]],
+                        reverse=True,
+                    ):
+                        st.markdown(
+                            f'<div style="font-size:13px; padding:2px 0;">'
+                            f'{html.escape(label)}가 의심됩니다. '
+                            f'<span style="color:{SUSPICION_COLORS[result_level]}; font-weight:600;">'
+                            f'의심도: {SUSPICION_LABELS[result_level]}</span></div>',
+                            unsafe_allow_html=True,
+                        )
+
+                render_response_results(references)
+                # if not visible_rule_matches and not has_decision_result(decision) and not references:
+                #     st.caption("해당 없음")
+            render_review_assistant(
+                item, reference_key, item.get("reason_history", ()), get_modified_form(sentence_key, item),
+            )
 
 #---------------------------------------------------------------------------------------------------------
 # 본문 - 선택 기사 확인 및 표시 범위 설정
@@ -2278,15 +2231,11 @@ else:
         st.session_state["full_article_doc_key"] = selected_doc_key
         st.session_state["show_full_article"] = False
 
-    show_full_article = st.session_state.get("show_full_article", False)
-    if st.button(
-        "검수 대상만 보기" if show_full_article else "전체 기사보기",
-        key="toggle_full_article_button",
-        width="stretch",
+    show_full_article = st.toggle(
+        "전체 기사보기",
+        key="show_full_article",
         help="선택한 기사의 모든 문장을 표시합니다.",
-    ):
-        st.session_state["show_full_article"] = not show_full_article
-        st.rerun()
+    )
 
     if show_full_article:
         full_article_rows = fetch_article_sentences(
@@ -2347,91 +2296,94 @@ else:
         st.error(f"검수 참고 정보 조회 실패: {exc}")
         st.stop()
 
+    reason_histories = load_review_reasons(selected_press, selected_doc_id)
     for sentence_key in selected_sentence_keys:
         item = display_grouped[sentence_key]
         item["responses"] = response_results.get(item["sentence_id"], [])
+        item["reason_history"] = reason_histories.get(review_reason_key(item), ())
 
-    if selected_review_method == BATCH_REVIEW_METHOD and not show_full_article:
-        # 이미 조회한 현재 페이지의 배정 문장만 사용해 전체 데이터 적재와 숨은 변경을 피한다.
-        batch_grouped = grouped
-        batch_sentence_keys = list(batch_grouped)
-    #---------------------------------------------------------------------------------------------------------
-    # 일괄처리 - 현재 페이지 대상 및 저장 대기 문장 구성
-    #---------------------------------------------------------------------------------------------------------
-        pending_sentence_keys = [
-            key for key in batch_sentence_keys
-            if st.session_state.get(review_widget_key("batch_pending", key)) == filter_key
-        ]
-
-        batch_processing_message = st.session_state.pop("batch_processing_message", None)
-        if batch_processing_message:
-            st.success(batch_processing_message)
-        
-        st.caption(
-            f"일괄처리 범위: 현재 페이지 {len(page_doc_ids):,}기사. "
-            + (f"선택한 {selected_entity[0]} · {selected_entity[1]} 중 하이라이트된 태그만 변환합니다. " if selected_entity
-            else "하이라이트된 태그만 변환합니다. ")
-            + f"현재 조건에서 일괄처리하거나 완료로 표시한 {len(pending_sentence_keys):,}문장만 일괄저장합니다."
-        )
-        action_layout_col, _ = st.columns([3, 1])
-        with action_layout_col:
-            with st.container():
-                batch_col, save_col = st.columns(2, gap="small")
-                with batch_col:
-                    st.button(
-                        "일괄처리",
-                        key="batch_processing_button",
-                        width="stretch",
-                        help="현재 페이지에서 선택한 개체 조건에 맞고 하이라이트된 <X: Y>를 X 형태로 변환합니다.",
-                        on_click=apply_batch_processing,
-                        args=(batch_sentence_keys, batch_grouped, selected_entity),
-                    )
-                with save_col:
-                    if st.button(
-                        "일괄저장",
-                        key="batch_save_review_button",
-                        disabled=not pending_sentence_keys,
-                        width="stretch",
-                        help="현재 조건과 페이지에서 일괄처리하거나 완료로 표시한 문장만 저장합니다.",
-                    ):
-                        review_updates = []
-                        for sentence_key in pending_sentence_keys:
-                            item = batch_grouped[sentence_key]
-                            modified_form = get_modified_form(sentence_key, item)
-                            status_key = review_widget_key("review_status", sentence_key)
-                            if (
-                                not is_modified_form(modified_form, item.get("original_form"))
-                                and st.session_state.get(status_key) != "완료"
-                            ):
-                                continue
-                            review_status = "완료"
-                            st.session_state[
-                                review_widget_key("review_status", sentence_key)
-                            ] = review_status
-                            review_updates.append(
-                                (
-                                    modified_form,
-                                    review_status,
-                                    modified_form,
-                                    review_status,
-                                    item["data_version"],
-                                    item["press"],
-                                    item["doc_id"],
-                                    item["sentence_id"],
-                                )
-                            )
-
-                        save_review_page(review_updates, authenticated_assignee)
-                        for sentence_key in pending_sentence_keys:
-                            st.session_state.pop(review_widget_key("batch_pending", sentence_key), None)
-                        st.session_state["batch_processing_message"] = (
-                            "일괄처리 결과를 저장했습니다."
-                        )
-                        st.rerun()
-
-    #---------------------------------------------------------------------------------------------------------
-    # 본문 - 문장별 검수 영역 표시
-    #---------------------------------------------------------------------------------------------------------
+#     if selected_review_method == BATCH_REVIEW_METHOD and not show_full_article:
+#         # 이미 조회한 현재 페이지의 배정 문장만 사용해 전체 데이터 적재와 숨은 변경을 피한다.
+#         batch_grouped = grouped
+#         batch_sentence_keys = list(batch_grouped)
+#     #---------------------------------------------------------------------------------------------------------
+#     # 일괄처리 - 현재 페이지 대상 및 저장 대기 문장 구성
+#     #---------------------------------------------------------------------------------------------------------
+#         pending_sentence_keys = [
+#             key for key in batch_sentence_keys
+#             if st.session_state.get(review_widget_key("batch_pending", key)) == filter_key
+#         ]
+#
+#         batch_processing_message = st.session_state.pop("batch_processing_message", None)
+#         if batch_processing_message:
+#             st.success(batch_processing_message)
+#
+#         st.caption(
+#             f"일괄처리 범위: 현재 페이지 {len(page_doc_ids):,}기사. "
+#             + (f"선택한 {selected_entity[0]} · {selected_entity[1]} 중 하이라이트된 태그만 변환합니다. " if selected_entity
+#             else "하이라이트된 태그만 변환합니다. ")
+#             + f"현재 조건에서 일괄처리하거나 완료로 표시한 {len(pending_sentence_keys):,}문장만 일괄저장합니다."
+#         )
+#         action_layout_col, _ = st.columns([3, 1])
+#         with action_layout_col:
+#             with st.container():
+#                 batch_col, save_col = st.columns(2, gap="small")
+#                 with batch_col:
+#                     st.button(
+#                         "일괄처리",
+#                         key="batch_processing_button",
+#                         width="stretch",
+#                         help="현재 페이지에서 선택한 개체 조건에 맞고 하이라이트된 <X: Y>를 X 형태로 변환합니다.",
+#                         on_click=apply_batch_processing,
+#                         args=(batch_sentence_keys, batch_grouped, selected_entity),
+#                     )
+#                 with save_col:
+#                     if st.button(
+#                         "일괄저장",
+#                         key="batch_save_review_button",
+#                         disabled=not pending_sentence_keys,
+#                         width="stretch",
+#                         help="현재 조건과 페이지에서 일괄처리하거나 완료로 표시한 문장만 저장합니다.",
+#                     ):
+#                         review_updates = []
+#                         for sentence_key in pending_sentence_keys:
+#                             item = batch_grouped[sentence_key]
+#                             modified_form = get_modified_form(sentence_key, item)
+#                             status_key = review_widget_key("review_status", sentence_key)
+#                             if (
+#                                 not is_modified_form(modified_form, item.get("original_form"))
+#                                 and st.session_state.get(status_key) != "완료"
+#                             ):
+#                                 continue
+#                             review_status = "완료"
+#                             st.session_state[
+#                                 review_widget_key("review_status", sentence_key)
+#                             ] = review_status
+#                             review_updates.append(
+#                                 (
+#                                     modified_form,
+#                                     review_status,
+#                                     modified_form,
+#                                     review_status,
+#                                     item["data_version"],
+#                                     item["press"],
+#                                     item["doc_id"],
+#                                     item["sentence_id"],
+#                                 )
+#                             )
+#
+#                         save_review_page(review_updates, authenticated_assignee)
+#                         for sentence_key in pending_sentence_keys:
+#                             st.session_state.pop(review_widget_key("batch_pending", sentence_key), None)
+#                         st.session_state["batch_processing_message"] = (
+#                             "일괄처리 결과를 저장했습니다."
+#                         )
+#                         st.rerun()
+#
+#     #---------------------------------------------------------------------------------------------------------
+#     # 본문 - 문장별 검수 영역 표시
+#     #---------------------------------------------------------------------------------------------------------
+#
     for idx, sentence_key in enumerate(selected_sentence_keys, start=1):
         item = display_grouped[sentence_key]
         sentence_id = item["sentence_id"]
