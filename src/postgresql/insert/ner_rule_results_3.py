@@ -16,6 +16,8 @@ SCHEMA_PATH = BASE_DIR / "src/postgresql/schema/ner_rule_results_3.sql"
 def create_table():
     schema_sql = SCHEMA_PATH.read_text(encoding="utf-8")
     with get_postgre_connect() as connection:
+        # 운영 검수 중 테이블 잠금을 오래 기다리지 않고 중단
+        connection.execute("SET LOCAL lock_timeout = '250ms'")
         connection.execute(schema_sql)
     print("ner_rule_results_3 테이블 생성 완료")
 
@@ -42,9 +44,11 @@ def _normalise_column(column):
 
 
 def _to_db_value(column, value):
-    if pd.isna(value):
+    if pd.isna(value) or value == "":
         return None
-    if column.startswith(("EXT_S", "EXT_E")) and not column.endswith("_PATTERN"):
+    if column in {"has_active_rule", "is_martial_article", "review_candidate"} or (
+        column.startswith(("EXT_S", "EXT_E")) and not column.endswith("_PATTERN")
+    ):
         return _is_detected(value)
     return str(value)
 
@@ -105,6 +109,7 @@ def insert_ner_rule_results_3(input_csv, data_version, chunk_size=1000):
             for rule_data in pd.read_csv(
                 input_csv,
                 encoding="utf-8-sig",
+                keep_default_na=False,
                 chunksize=chunk_size,
             ):
                 rule_data.columns = columns

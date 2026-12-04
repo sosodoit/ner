@@ -10,6 +10,7 @@
 # * - python -m src.postgresql.insert.ner_rule_results data/filter/rule_detect_data/20261110_175720
 # ***************************************************
 import argparse
+from src.config.source_versions import source_version
 import pandas as pd
 from pathlib import Path
 from psycopg.types.json import Jsonb
@@ -98,16 +99,24 @@ def insert_ner_rule_results(input_dir, data_version=None):
     if not rows:
         return 0
 
-    insert_sql = """
+    with get_postgre_connect() as connection:
+        source_ready = connection.execute("""SELECT EXISTS (
+            SELECT 1 FROM pg_attribute WHERE attrelid='ner_rule_results'::regclass
+            AND attname='source_data_version' AND NOT attisdropped)""").fetchone()[0]
+    source_column = ', source_data_version' if source_ready else ''
+    source_placeholder = ', %s' if source_ready else ''
+    if source_ready:
+        rows = [(*row, source_version(row[0])) for row in rows]
+    insert_sql = f"""
         INSERT INTO ner_rule_results (
             data_version,
             doc_id,
             sentence_id,
             entity_id,
             rule_unit,
-            rule_results
+            rule_results{source_column}
         )
-        VALUES (%s, %s, %s, %s, %s, %s)
+        VALUES (%s, %s, %s, %s, %s, %s{source_placeholder})
         ON CONFLICT (data_version, doc_id, sentence_id, entity_id) DO UPDATE SET
             rule_unit = EXCLUDED.rule_unit,
             rule_results = EXCLUDED.rule_results

@@ -193,6 +193,8 @@ def format_decision_block(item):
 
     return "\n".join([
         "이 문장은 앞선 Decision에서 Response 재검토 대상으로 선정되었습니다.",
+        *(["정밀검수 선정 신호(오류 확정 아님): " + ", ".join(decision["response_gate_reasons"])]
+          if decision.get("response_gate_reasons") else []),
         "룰 기반 검출 결과, 다음 패턴이 후보로 확인되었습니다.",
         format_rule_evidence(candidate_rule_ids, rule_evidence),
         "룰 ID와 검출 패턴은 오류 확정 근거가 아니라 검토 후보 신호입니다.",
@@ -202,7 +204,7 @@ def format_decision_block(item):
             "이는 최종 정답 태그가 아니라, 아래 기존 태그와 원문 문맥을 대조할 검토 범위입니다."
         ),
         (
-            "기존 태그의 대분류 오류 가능성 판단(tagging error)은 "
+            "기존 태그의 오류·범위 문제 가능성 판단(tagging error)은 "
             f"'{tagging_error_result}'이었습니다 "
             f"(probability={tagging_error_probability}, confidence={tagging_error_confidence}). "
             "확률과 confidence는 참고값이며 확정 판정이 아닙니다."
@@ -250,7 +252,9 @@ def prepare_document(document, system_prompt=None):
 
         review_blocks.append(
             f"[{item['sentence_id']}] {item['text']}\n"
-            + format_decision_block(item)
+            + ("별도 검증 표본입니다. 원문과 검수 기준으로 독립 판정하세요.\n"
+               + format_rule_evidence((item.get("decision") or {}).get("candidate_rule_ids"), item.get("sentence_rule_evidence"))
+               if document.get("independent_validation") else format_decision_block(item))
             + "\n기존 태그:\n"
             + "\n".join(entity_lines)
         )

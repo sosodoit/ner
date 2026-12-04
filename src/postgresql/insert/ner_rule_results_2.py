@@ -42,7 +42,7 @@ def _is_rule_column(column):
 
 
 def _to_db_value(column, value):
-    if pd.isna(value):
+    if pd.isna(value) or value == "":
         return None
     if _is_rule_column(column):
         return _is_detected(value)
@@ -87,16 +87,16 @@ def _make_chunk_rows(rule_data, columns, data_version):
     ]
 
 
-def insert_ner_rule_results_2(input_dir, data_version, chunk_size=1000):
+def insert_ner_rule_results_2(input_dir, data_version, chunk_size=1000, *, filename="candidate_rule_results.csv"):
     input_dir = Path(input_dir)
     if not data_version:
         raise ValueError("data_version 인자가 필요합니다.")
     if chunk_size <= 0:
         raise ValueError("chunk_size는 1 이상이어야 합니다.")
 
-    result_path = input_dir / "candidate_rule_results.csv"
+    result_path = input_dir / filename
     if not result_path.exists():
-        raise FileNotFoundError(f"candidate_rule_results.csv가 없습니다: {result_path}")
+        raise FileNotFoundError(result_path)
 
     columns = list(pd.read_csv(result_path, encoding="utf-8-sig", nrows=0).columns)
     
@@ -124,6 +124,7 @@ def insert_ner_rule_results_2(input_dir, data_version, chunk_size=1000):
             for rule_data in pd.read_csv(
                 result_path,
                 encoding="utf-8-sig",
+                keep_default_na=False,
                 chunksize=chunk_size,
             ):
                 rows = _make_chunk_rows(rule_data, columns, data_version)

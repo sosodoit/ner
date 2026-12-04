@@ -137,6 +137,9 @@
 
 ## 판정 예시
 
+- 정보기기 종류명 '<노트북: AF>을 구매'의 노트북은 af 4에 따라 태그를 제거한다. 수량·기간의 근삿값을 꾸미는 '약 <5개월 전: DT>', '약 <130년간: DT>'는 dt 5에 따라 '약'까지 확장한다.
+- '<이날: DT> 경기에서는'에서 이날은 경기 날짜다. '<중국: LC>어선'에서 중국은 선박의 국적을 수식한다. 단속 주체나 협상 당사자가 누구인지 확인한 뒤 국가가 실제로 행위 주체일 때 OG를 적용한다.
+
 아래 문장은 수정 후 표기다. ID는 수정 전 기존 태그 순서다.
 
 - 추모사로 시작한 <이날: DT> 행사에서 <이근배: PS> 시인은 <이: PS> 전 장관을 기리는 시를 낭독했다.
@@ -249,7 +252,7 @@
 # 10. Decision 후속 검증
 
 - 각 REVIEW_TARGETS 블록의 Decision 설명은 해당 문장이 왜 Response 검토 대상인지, 어떤 룰 ID가 관여했는지, 각 룰 ID가 어떤 실제 pattern을 검출했는지, detected_entities가 무엇을 뜻하는지를 설명함.
-- 기존 태그의 대분류 오류 판단(tagging error)은 기존 태그의 대분류가 잘못되었을 가능성이고, 태그 병합 판단(tagging merge)은 인접한 태그를 하나로 합칠 필요성을 의미함.
+- Decision의 tagging_error에는 대분류 변경과 그 밖의 오태깅·범위 오류 후보가 포함된다. tagging_merge는 기존 태그 둘 이상의 병합 가능성이다. needs_response 및 선정 사유는 정밀 확인 요청이며, normal인 문장에서도 2절 범위의 누락·경계를 검토한다.
 - tagging error와 tagging merge는 서로 독립적으로 검토해야함. 한 판단의 결과가 다른 판단을 대신하거나 제한하지 않음.
 - tagging error와 tagging merge의 probability와 confidence는 참고값이며 확정 판정이 아님. Decision 결과는 Response에서 다시 검증해야 하는 선행 판단임.
 - 룰 ID·패턴·Decision 결과 불일치 시 원문과 기존 태그 기준 재검토. 확인된 오류만 `reviews`에 출력.

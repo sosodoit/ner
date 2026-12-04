@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import math
 import os
 import random
@@ -20,6 +21,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
@@ -30,10 +32,11 @@ from src.config import get_postgre_connect
 
 from .decision import DECISION_MODEL
 from .prompt import build_batch_decision_questions, build_batch_decision_system_prompt
+from .selection import select_response_candidate
 
 
 SCHEMA_VERSION = "ner-decision-v2"
-PROMPT_VERSION = "decision-v2"
+PROMPT_VERSION = "decision-v3.3-response-gate"
 SUPPORTED_DECISION_MODEL = "gpt-6-luna"
 DEFAULT_BATCH_SIZE = 20
 DEFAULT_MAX_WORKERS = 4
@@ -259,6 +262,7 @@ def _target_from_rows(rows: list[dict[str, Any]], *, complete_titles=False) -> d
     return {
         "data_version": first["review_data_version"],
         "press": first["review_press"],
+        "review_method": first.get("review_source_method"),
         "doc_id": first["review_doc_id"],
         "sentence_id": first["review_sentence_id"],
         "original_form": original_form,
@@ -274,16 +278,27 @@ def stream_review_targets(
     press: str | None = None,
     fetch_size: int = 200,
     complete_title_versions=(),
+    review_methods=("LLM검수",),
+    include_context=False,
+    sentence_ids=None,
 ) -> Iterator[dict[str, Any]]:
-    """LLM검수 대상과 활성 룰 결과를 정렬된 문장 단위로 스트리밍한다."""
-    conditions = ["h.review_method = 'LLM검수'"]
-    params: list[Any] = []
+    """선택한 검수방식의 문장과 룰을 조회. 기본값은 기존 LLM검수만 유지."""
+    review_methods = tuple(dict.fromkeys(review_methods))
+    if not review_methods or set(review_methods) - {"휴먼검수", "일괄처리", "LLM검수"}:
+        raise ValueError("지원하는 검수방식은 휴먼검수, 일괄처리, LLM검수입니다.")
+    if set(review_methods) != {"LLM검수"} and not data_version:
+        raise ValueError("검수방식을 확장할 때는 이번 실행의 data_version을 지정해야 합니다.")
+    conditions = ["h.review_method = ANY(%s)"]
+    params: list[Any] = [list(review_methods)]
     if data_version:
         conditions.append("h.data_version = %s")
         params.append(data_version)
     if press:
         conditions.append("h.press = %s")
         params.append(press)
+    if sentence_ids is not None:
+        conditions.append("h.sentence_id = ANY(%s)")
+        params.append(list(sentence_ids))
     query = f"""
         SELECT
             h.data_version AS review_data_version,
@@ -291,6 +306,7 @@ def stream_review_targets(
             h.doc_id AS review_doc_id,
             h.sentence_id AS review_sentence_id,
             h.original_form AS review_original_form,
+            h.review_method AS review_source_method,
             r.entity_id AS rule_entity_id,
             r.form AS rule_form,
             r.entity_tagging, r.entity_name, r.entity_type,
@@ -305,6 +321,14 @@ def stream_review_targets(
                  {ENTITY_ORDER_SQL}
     """
     with connection_factory() as connection:
+        context_cache = {}
+
+        def make_target(rows, version):
+            target = _target_from_rows(rows, complete_titles=version in complete_title_versions)
+            if include_context:
+                _add_article_context(target, connection, context_cache)
+            return target
+
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute(query, params)
             current_key = None
@@ -316,12 +340,37 @@ def stream_review_targets(
                 for row in chunk:
                     key = (row["review_data_version"], row["review_press"], row["review_doc_id"], row["review_sentence_id"])
                     if current_key is not None and key != current_key:
-                        yield _target_from_rows(current_rows, complete_titles=current_key[0] in complete_title_versions)
+                        yield make_target(current_rows, current_key[0])
                         current_rows = []
                     current_key = key
                     current_rows.append(row)
             if current_rows:
-                yield _target_from_rows(current_rows, complete_titles=current_key[0] in complete_title_versions)
+                yield make_target(current_rows, current_key[0])
+
+
+def _add_article_context(target, connection, cache):
+    """기사당 한 번 조회하여 제목과 앞뒤 한 문장만 참고로 제공."""
+    key = (target["press"], target["doc_id"])
+    if cache.get("key") != key:
+        with connection.cursor(row_factory=dict_row) as cursor:
+            cursor.execute("""
+                SELECT sentence_id, form FROM ner_documents
+                WHERE publisher = %s AND doc_id = %s
+                ORDER BY paragraph_order, sentence_order, sentence_id
+            """, key)
+            rows = cursor.fetchall()
+        cache.clear()
+        cache.update(key=key, rows=rows, positions={row["sentence_id"]: i for i, row in enumerate(rows)})
+    rows = cache["rows"]
+    position = cache["positions"].get(target["sentence_id"])
+    target["article_title"] = rows[0]["form"][:2000] if rows else None
+    target["context_sentences"] = []
+    if position is not None:
+        for index in (position - 1, position + 1):
+            if 0 <= index < len(rows):
+                row = rows[index]
+                target["context_sentences"].append(dict(sentence_id=row["sentence_id"],
+                    form=row["form"][:2000], truncated=len(row["form"]) > 2000))
 
 
 def build_decision_input(target: dict[str, Any], max_input_chars: int = DEFAULT_MAX_INPUT_CHARS) -> str:
@@ -334,6 +383,8 @@ def build_decision_input(target: dict[str, Any], max_input_chars: int = DEFAULT_
         "sentence": target["original_form"],
         "existing_entities": target.get("entities", []),
         "active_rule_evidence": target.get("sentence_rule_evidence", []),
+        "article_title": target.get("article_title"),
+        "context_sentences": target.get("context_sentences", []),
     }
     text = "# DECISION_REVIEW_TARGET\n" + _json_dumps(payload)
     if len(text) <= max_input_chars:
@@ -369,7 +420,10 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
     response_id = getattr(response, "id", None) or _as_dict(response).get("id")
     usage = _extract_usage(response)
     candidate_rule_ids = _candidate_rule_ids(target)
-    return {
+    check_answer = next((answer for answer in answers if str(answer.get("name", "")).endswith("__needs_response")), None)
+    if check_answer is not None and _as_bool(_answer_value(check_answer)) is None:
+        raise ValueError("needs_response choice가 Boolean으로 해석되지 않음")
+    result = {
         "schema_version": SCHEMA_VERSION,
         "status": "completed",
         "run_id": run_id,
@@ -381,6 +435,7 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
         "doc_id": target["doc_id"],
         "sentence_id": target["sentence_id"],
         "original_form": target["original_form"],
+        "review_method": target.get("review_method"),
         "tagging_error": {
             "is_error": error_choice,
             "error_type": error_type,
@@ -409,6 +464,8 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
         "source": {
             "existing_entities": target.get("entities", []),
             "active_rule_evidence": target.get("sentence_rule_evidence", []),
+            "article_title": target.get("article_title"),
+            "context_sentences": target.get("context_sentences", []),
         },
         "api": {
             "response_id": response_id,
@@ -419,6 +476,12 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
             "detail_generation_supported": False,
         },
     }
+    if check_answer is not None:
+        result["response_check"] = dict(needed=_as_bool(_answer_value(check_answer)),
+                                       confidence=check_answer.get("confidence"),
+                                       probabilities=_answer_probabilities(check_answer))
+    result["response_gate"] = select_response_candidate(result)
+    return result
 
 
 def _write_jsonl_atomic(path: Path, rows: Iterable[dict[str, Any]]) -> int:
@@ -514,10 +577,13 @@ def _call_with_retry(
     last_exc: Exception | None = None
     for attempt in range(1, max_retries + 2):
         try:
+            entity_types = tuple(sorted({entity.get("target_type") for entity in target.get("entities", [])
+                                         if entity.get("target_type")}))
+            system_prompt = build_batch_decision_system_prompt(entity_types)
             request = {
                 "model": model,
                 "input": [
-                    {"role": "developer", "content": [{"type": "input_text", "text": build_batch_decision_system_prompt()}]},
+                    {"role": "developer", "content": [{"type": "input_text", "text": system_prompt}]},
                     {"role": "user", "content": [{"type": "input_text", "text": input_text}]},
                 ],
                 "questions": build_batch_decision_questions(target["sentence_id"]),
@@ -525,7 +591,9 @@ def _call_with_retry(
             # 현재 프로젝트의 Decisions API는 timeout을 client 생성 시 받으므로
             # 호환성을 위해 request에는 넣지 않는다.
             response = client.decisions.create(**request)
-            return _normalise_result(target, response, run_id=run_id, model=model, attempts=attempt, input_chars=len(input_text)), attempt
+            result = _normalise_result(target, response, run_id=run_id, model=model, attempts=attempt, input_chars=len(input_text))
+            result["api"]["system_prompt_sha256"] = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+            return result, attempt
         except Exception as exc:
             last_exc = exc
             retryable = _is_retryable(exc)
@@ -550,6 +618,7 @@ def _failure_row(target: dict[str, Any], *, run_id: str, model: str, status: str
         "doc_id": target["doc_id"],
         "sentence_id": target["sentence_id"],
         "original_form": target.get("original_form", ""),
+        "review_method": target.get("review_method"),
         "error": {
             "type": getattr(error, "cause_type", type(error).__name__),
             "message": str(error),
@@ -584,6 +653,8 @@ def run_press(
     connection_factory: Callable[[], Any] = get_postgre_connect,
     client: Any | None = None,
     complete_titles: bool = False,
+    review_methods=("LLM검수",),
+    include_context=False,
     model: str = DECISION_MODEL,
     batch_size: int = DEFAULT_BATCH_SIZE,
     max_workers: int = DEFAULT_MAX_WORKERS,
@@ -594,6 +665,7 @@ def run_press(
     max_input_chars: int = DEFAULT_MAX_INPUT_CHARS,
     run_id: str | None = None,
     limit: int | None = None,
+    sentence_ids: Iterable[str] | None = None,
     force: bool = False,
     progress: Callable[[dict[str, Any]], None] | None = print,
 ) -> dict[str, Any]:
@@ -602,12 +674,22 @@ def run_press(
         raise ValueError("batch_size/max_workers는 1 이상, max_retries는 0 이상이어야 합니다.")
     if model != SUPPORTED_DECISION_MODEL:
         raise ValueError(f"현재 Decisions API 지원 모델은 {SUPPORTED_DECISION_MODEL}입니다: {model}")
+    review_methods = tuple(dict.fromkeys(review_methods))
+    if not review_methods or set(review_methods) - {"휴먼검수", "일괄처리", "LLM검수"}:
+        raise ValueError("지원하는 검수방식은 휴먼검수, 일괄처리, LLM검수입니다.")
+    if set(review_methods) != {"LLM검수"} and not data_version:
+        raise ValueError("검수방식을 확장할 때는 이번 실행의 data_version을 지정해야 합니다.")
     root = Path(output_root)
     run_id = run_id or root.name
     directory = _press_dir(root, _safe_press_name(press))
     result_path = directory / "results.jsonl"
     failure_path = directory / "failures.jsonl"
     log_path = directory / "execution.log.jsonl"
+    previous_summary = directory / "summary.json"
+    if result_path.exists() and previous_summary.exists():
+        previous = json.loads(previous_summary.read_text(encoding="utf-8"))
+        if previous.get("prompt_version") != PROMPT_VERSION:
+            raise ValueError("다른 프롬프트 버전의 결과 폴더입니다. 새 OUTPUT_ROOT로 실행하세요.")
     if force:
         completed = set()
     else:
@@ -617,6 +699,7 @@ def run_press(
         "run_id": run_id,
         "press": press,
         "data_version": data_version,
+        "review_methods": list(review_methods),
         "model": model,
         "prompt_version": PROMPT_VERSION,
         "started_at": utc_now(),
@@ -645,9 +728,14 @@ def run_press(
             progress(event)
 
     with _client_context(client, request_timeout_seconds) as api_client:
+        selected_ids = None if sentence_ids is None else set(sentence_ids)
         targets = stream_review_targets(connection_factory, data_version=data_version, press=press,
-                                        complete_title_versions=(data_version,) if complete_titles else ())
+                                        complete_title_versions=(data_version,) if complete_titles else (),
+                                        review_methods=review_methods, include_context=include_context,
+                                        sentence_ids=selected_ids)
         pending_batch: list[dict[str, Any]] = []
+        if selected_ids is not None:
+            targets = islice((t for t in targets if t["sentence_id"] in selected_ids), len(selected_ids))
         selected_count = 0
         for target in targets:
             key = tuple(str(target[field]) for field in ("data_version", "press", "doc_id", "sentence_id"))
