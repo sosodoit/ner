@@ -6,6 +6,7 @@
 import sys
 import os
 import pandas as pd
+from psycopg.errors import DeadlockDetected, LockNotAvailable, SerializationFailure
 from src.ner_review_app.modules.source_access import selected_source
 from src.config.source_versions import visible_version_sql
 import streamlit as st
@@ -107,24 +108,36 @@ def assign_articles(press, review_methods, assignee, article_count, password, co
             {target_query}
             ORDER BY data_version, doc_id, review_method
             LIMIT %s
+        ), updated AS (
+            UPDATE public.ner_human_review AS h
+            SET assignee = %s
+            FROM target_articles AS t
+            WHERE h.data_version = t.data_version
+              AND h.press = t.press
+              AND h.doc_id = t.doc_id
+              AND h.review_method = t.review_method
+            RETURNING h.data_version, h.press, h.doc_id, h.review_method
         )
-        UPDATE ner_human_review AS h
-        SET assignee = %s
-        FROM target_articles AS t
-        WHERE h.data_version = t.data_version
-          AND h.press = t.press
-          AND h.doc_id = t.doc_id
-          AND h.review_method = t.review_method
-        RETURNING h.data_version, h.press, h.doc_id, h.review_method
+        SELECT COUNT(DISTINCT (data_version, press, doc_id, review_method)) FROM updated
     """
 
-    with get_postgre_connect() as connection:
-        with connection.cursor() as cursor:
-            cursor.execute(update_query, (*params, article_count, assignee))
-            assigned_count = len(set(cursor.fetchall()))
-            if assigned_count == 0:
-                return True, "배정할 기사가 없습니다."
+    try:
+        with get_postgre_connect() as connection:
+            # 같은 언론사의 동시 재배정과 대상 선정 이후의 검수행 변경을 감지한다.
+            connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+            connection.execute("SET LOCAL lock_timeout='2s'")
+            locked = connection.execute(
+                'SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))',
+                (f'ner_review_assignment:{press}',),
+            ).fetchone()[0]
+            if not locked:
+                return False, '같은 언론사의 배정이 진행 중입니다. 완료 후 다시 시도하세요.'
+            assigned_count = connection.execute(update_query, (*params, article_count, assignee)).fetchone()[0]
+    except (SerializationFailure, LockNotAvailable, DeadlockDetected):
+        return False, '배정 중 검수 상태나 담당자가 변경되었습니다. 대상 조건을 다시 확인하고 시도하세요.'
 
+    if assigned_count == 0:
+        return True, "배정할 기사가 없습니다."
     return True, f"{assigned_count:,}건의 기사를 {assignee} 담당으로 배정/재배정했습니다."
 
 

@@ -7,7 +7,7 @@ from threading import Lock
 from src.config.source_versions import VISIBLE_SOURCE_VERSION
 
 import streamlit as st
-from src.ner_review_app.modules.postgredb import get_postgre_connect
+from src.ner_review_app.modules.postgredb import get_review_read_connection as get_postgre_connect
 
 
 #---------------------------------------------------------------------------------------------------------

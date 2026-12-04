@@ -14,7 +14,7 @@ import streamlit as st
 #---------------------------------------------------------------------------------------------------------
 from src.ner_review.response_input import ENTITY_PATTERN
 from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
-from src.ner_review_app.modules.postgredb import get_postgre_connect
+from src.ner_review_app.modules.postgredb import get_postgre_connect, get_review_read_connection
 from src.ner_review_app.modules.review_rows import load_review_rows, review_cache_version, invalidate_review_rows
 from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_entity_filter
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
@@ -520,7 +520,7 @@ def fetch_press_versions():
 
 def fetch_review_snapshot():
     # 노트북 등 다른 프로세스의 커밋 뒤에는 이전 목록·본문 캐시를 재사용하지 않는다.
-    with get_postgre_connect() as conn:
+    with get_review_read_connection() as conn:
         return conn.execute("SELECT pg_current_snapshot()::text AS version").fetchone()["version"]
 
 

@@ -5,9 +5,9 @@
 # * 설명: 전체 원문에 완료 결과 반영, 진행 상태 표시, 관리자 수정
 # ***************************************************
 import re
-from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, visible_version_sql, scoped_review_sql
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, visible_version_sql
 from src.ner_review_app.modules.source_access import require_source_access
-from src.ner_review_app.modules.postgredb import get_postgre_connect
+from src.ner_review_app.modules.postgredb import get_review_read_connection as get_postgre_connect
 from src.ner_review_app.modules.reviewer_auth import is_review_admin
 from src.ner_review_app.modules.review_snapshot import save_human_review
 from src.ner_review_app.modules.additional_reviews import save_added_review
@@ -75,36 +75,38 @@ def resolve_sentence(source, reviews, snapshot):
 
 def load_article_view(press, doc_id, sentence_id=None, selected_source=VISIBLE_SOURCE_VERSION):
     require_source_access(selected_source)
+    sentence_filter = '' if sentence_id is None else ' AND sentence_id=%s'
+    article_key = (press, doc_id) if sentence_id is None else (press, doc_id, sentence_id)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY')
-        documents = conn.execute('''SELECT d.*,d.xmin::text AS row_version FROM public.ner_documents d
-            WHERE publisher=%s AND doc_id=%s AND data_version=%s ORDER BY sentence_id''',(press,doc_id,selected_source)).fetchall()
+        documents = conn.execute(f'''SELECT d.*,d.xmin::text AS row_version FROM public.ner_documents d
+            WHERE data_version=%s AND publisher=%s AND doc_id=%s{sentence_filter}
+            ORDER BY sentence_id''',(selected_source,*article_key)).fetchall()
         if not documents:
             return []
         reviews = []
-        for storage,table in [('human','ner_human_review'),('add','ner_human_review_add')]:
-            rows = conn.execute(f'''SELECT data_version,press,doc_id,sentence_id,original_form,modified_form,
-                review_method,review_status,is_modified,assignee,updated_at,xmin::text AS row_version
-                FROM public.{table} WHERE press=%s AND doc_id=%s AND {scoped_review_sql(visible_version_sql('data_version'), selected_source)}''',(press,doc_id)).fetchall()
-            reviews.extend(dict(r,storage=storage) for r in rows)
-        if selected_source != VISIBLE_SOURCE_VERSION:
-            reviews = []  # 이번 공개 범위는 원본·룰 조회만
-    snapshots, by_sentence = {}, {}
-    for storage,rows in [('documents',documents),('human',[r for r in reviews if r['storage']=='human']),
-                         ('add',[r for r in reviews if r['storage']=='add'])]:
-        for r in rows:
-            token = snapshots.setdefault(r['sentence_id'],dict(documents={},human={},add={}))
-            token[storage][str(r['data_version'])] = r['row_version']
-    for r in reviews:
-        by_sentence.setdefault(r['sentence_id'],[]).append(r)
-    latest_version = max((r['data_version'] for r in documents),key=version_key)
-    result = []
-    for source in documents:
-        if source['data_version']!=latest_version or sentence_id is not None and source['sentence_id']!=sentence_id:
+        if selected_source == VISIBLE_SOURCE_VERSION:
+            queries = [f'''SELECT '{storage}' AS storage,data_version,press,doc_id,sentence_id,
+                    original_form,modified_form,review_method,review_status,is_modified,assignee,updated_at,
+                    xmin::text AS row_version FROM public.{table}
+                WHERE press=%s AND doc_id=%s{sentence_filter} AND {visible_version_sql('data_version')}
+                ''' for storage,table in [('human','ner_human_review'),('add','ner_human_review_add')]]
+            reviews = conn.execute(' UNION ALL '.join(queries),article_key * len(queries)).fetchall()
+
+    snapshots = {row['sentence_id']: dict(documents={row['data_version']:row['row_version']}, human={}, add={})
+                 for row in documents}
+    by_sentence = {}
+    for row in reviews:
+        sid = row['sentence_id']
+        if sid not in snapshots:
             continue
-        result.append(resolve_sentence(source,by_sentence.get(source['sentence_id'],[]),snapshots[source['sentence_id']]))
-        if selected_source != VISIBLE_SOURCE_VERSION:
-            result[-1]['editable'] = False
+        snapshots[sid][row['storage']][row['data_version']] = row['row_version']
+        by_sentence.setdefault(sid,[]).append(row)
+    result = [resolve_sentence(row,by_sentence.get(row['sentence_id'],[]),snapshots[row['sentence_id']])
+              for row in documents]
+    if selected_source != VISIBLE_SOURCE_VERSION:
+        for row in result:
+            row['editable'] = False
     result.sort(key=lambda row: tuple(
         (0,int(part)) if part.isdigit() else (1,part)
         for part in row['sentence_id'].split('.')

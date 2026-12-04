@@ -7,6 +7,7 @@ pandas
 ijson
 google-cloud-bigquery
 psycopg[binary]
+psycopg_pool>=3.2,<4
 google-api-python-client
 langsmith
 streamlit
