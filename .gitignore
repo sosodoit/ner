@@ -13,6 +13,7 @@ analysis/
 *.jsonl
 tests/
 run_response_2_temp.ipynb
+.codex-attachments
 
 ### Python ###
 # Byte-compiled / optimized / DLL files
