@@ -7,12 +7,15 @@
 import hashlib
 import json
 import re
+from contextlib import closing
+from itertools import islice
 from pathlib import Path
 
 import pandas as pd
 
-from .prepare.transform import entity_data
+from .prepare.source_json import sentences, stream_source
 from .prepare.tagged_text import normalize_review_tags, plain, roster
+from .prepare.transform import entity_data
 from .rules.entity_rules import ext_e001, ext_e002, ext_e003, ext_e004, ext_e005, ext_e006
 from .rules.sentence_rules import ext_s001, ext_s002, ext_s003
 
@@ -59,13 +62,13 @@ def detect_rules(source_id, documents, references):
 def postprocess_rules(raw, martial_doc_ids, publisher, source_version):
     """오탐 조건만 무효화하고, 행 삭제 없이 문장별 검수 분류를 계산."""
     data = raw.drop(columns=[name for name in raw
-                            if name.removesuffix("_PATTERN") in EXCLUDED_RULES]).copy()
+                            if name.removesuffix("_PATTERN") in EXCLUDED_RULES])
     entities = data["entity_name"].fillna("").astype(str)
     # 같은 개체명이 반복되어도 E번호에 대응하는 실제 위치 사용
+    sentence_forms = data[["sentence_id", "form"]].drop_duplicates()
     positions = {sid: {item["entity_id"]: item["start"] for item in roster(sid, form)}
-                 for sid, form in data[["sentence_id", "form"]].drop_duplicates().itertuples(index=False, name=None)}
-    plain_forms = {sid: plain(form) for sid, form in
-                   data[["sentence_id", "form"]].drop_duplicates().itertuples(index=False, name=None)}
+                 for sid, form in sentence_forms.itertuples(index=False, name=None)}
+    plain_forms = {sid: plain(form) for sid, form in sentence_forms.itertuples(index=False, name=None)}
     forms = data["sentence_id"].map(plain_forms)
     starts = [positions[sid].get(eid, -1) for sid, eid in zip(data["sentence_id"], data["entity_id"])]
     previous = pd.Series([text[start - 1] if start > 0 else "" for text, start in zip(forms, starts)], index=data.index)
@@ -104,6 +107,36 @@ def postprocess_rules(raw, martial_doc_ids, publisher, source_version):
     return data
 
 
+def _inspect_source(path):
+    """기사 식별자와 언론사를 검증하고 기사 청크 처리에 필요한 정보만 유지."""
+    digest = hashlib.sha256()
+    source_id = path.stem
+    doc_ids, martial = set(), set()
+    sentence_count = 0
+    for is_article, key, value in stream_source(path, digest=digest, require_document=True):
+        if not is_article:
+            if key == "id":
+                source_id = value
+            continue
+
+        doc_id = value["id"]
+        if doc_id in doc_ids:
+            raise ValueError(f"중복 식별자: {path.name}")
+        if value.get("metadata", {}).get("publisher") != path.stem:
+            raise ValueError(f"언론사 불일치: {path.name}")
+        doc_ids.add(doc_id)
+        sentence_ids = set()
+        for sentence in sentences(value):
+            sentence_id = sentence["id"]
+            if sentence_id in sentence_ids:
+                raise ValueError(f"중복 식별자: {path.name}")
+            sentence_ids.add(sentence_id)
+            if "계엄" in sentence["form"]:
+                martial.add(doc_id)
+        sentence_count += len(sentence_ids)
+    return source_id, len(doc_ids), sentence_count, martial, digest.hexdigest()
+
+
 def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000):
     """이번 실행의 전용 폴더에 원결과/후처리 CSV와 완료 목록 저장. DB 쓰기 없음."""
     input_dir, output_dir = Path(input_dir), Path(output_dir)
@@ -115,45 +148,37 @@ def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000):
     output_dir.mkdir(parents=True, exist_ok=False)
     manifest = {"source_data_version": input_dir.name, "complete": False, "presses": []}
     for path in paths:
-        content = path.read_bytes()
-        source = json.loads(content.decode("utf-8-sig"))
-        documents = source["document"]
-        expected = {(doc["id"], sentence["id"]) for doc in documents
-                    for paragraph in doc["paragraph"] for sentence in paragraph["sentence"]}
-        sentence_count = sum(len(p["sentence"]) for d in documents for p in d["paragraph"])
-        if len(expected) != sentence_count or len({d["id"] for d in documents}) != len(documents):
-            raise ValueError(f"중복 식별자: {path.name}")
-        if any(d.get("metadata", {}).get("publisher") != path.stem for d in documents):
-            raise ValueError(f"언론사 불일치: {path.name}")
-        martial = {doc["id"] for doc in documents for paragraph in doc["paragraph"]
-                   for sentence in paragraph["sentence"] if "계엄" in sentence["form"]}
+        source_id, article_count, sentence_count, martial, source_sha256 = _inspect_source(path)
+        digest = hashlib.sha256()
         folder = output_dir / path.stem
         folder.mkdir()
         raw_path, processed_path = folder / "all_rule_results.csv", folder / "all_rule_results_3.csv"
-        observed = set()
-        seen_entities = set()
-        row_count = 0
-        with raw_path.open("w", encoding="utf-8-sig", newline="") as raw_file, processed_path.open("w", encoding="utf-8-sig", newline="") as processed_file:
-            for start in range(0, len(documents), chunk_size):
-                raw = detect_rules(source.get("id", path.stem), documents[start:start + chunk_size], references)
+        processed_articles = processed_sentences = row_count = 0
+        with (closing(stream_source(path, digest=digest, require_document=True)) as source,
+              raw_path.open("w", encoding="utf-8-sig", newline="") as raw_file,
+              processed_path.open("w", encoding="utf-8-sig", newline="") as processed_file):
+            articles = (doc for is_article, _, doc in source if is_article)
+            while documents := list(islice(articles, chunk_size)):
+                raw = detect_rules(source_id, documents, references)
                 processed = postprocess_rules(raw, martial, path.stem, input_dir.name)
                 if raw.duplicated(["doc_id", "sentence_id", "entity_id"]).any():
                     raise ValueError(f"중복 개체: {path.name}")
-                entity_keys = set(raw[["doc_id", "sentence_id", "entity_id"]].itertuples(index=False, name=None))
-                if seen_entities.intersection(entity_keys):
-                    raise ValueError(f"청크 간 중복 개체: {path.name}")
-                seen_entities.update(entity_keys)
-                observed.update(raw[["doc_id", "sentence_id"]].itertuples(index=False, name=None))
+                expected = {(doc["id"], sentence["id"]) for doc in documents for sentence in sentences(doc)}
+                observed = set(raw[["doc_id", "sentence_id"]].itertuples(index=False, name=None))
+                if observed != expected:
+                    raise ValueError(f"문장 누락/추가: {path.name}")
                 assert len(raw) == len(processed)
-                raw.to_csv(raw_file, index=False, header=start == 0)
-                processed.to_csv(processed_file, index=False, header=start == 0)
+                raw.to_csv(raw_file, index=False, header=processed_articles == 0)
+                processed.to_csv(processed_file, index=False, header=processed_articles == 0)
+                processed_articles += len(documents)
+                processed_sentences += len(observed)
                 row_count += len(raw)
-                print(f"{path.stem}: 기사 {min(start + chunk_size, len(documents)):,}/{len(documents):,}, 문장 {len(observed):,}", flush=True)
-        if observed != expected:
-            raise ValueError(f"문장 누락/추가: {path.name}")
+                print(f"{path.stem}: 기사 {processed_articles:,}/{article_count:,}, 문장 {processed_sentences:,}", flush=True)
+        if digest.hexdigest() != source_sha256:
+            raise ValueError(f"룰 검출 중 원본 변경: {path.name}")
         entry = dict(publisher=path.stem, data_version=f"{output_dir.name}_{path.stem}",
-                     articles=len(documents), sentences=sentence_count, rows=row_count,
-                     martial_articles=len(martial), source_sha256=hashlib.sha256(content).hexdigest(),
+                     articles=article_count, sentences=sentence_count, rows=row_count,
+                     martial_articles=len(martial), source_sha256=source_sha256,
                      raw_csv=str(raw_path.resolve()), processed_csv=str(processed_path.resolve()))
         manifest["presses"].append(entry)
         (output_dir / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")

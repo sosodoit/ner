@@ -9,17 +9,21 @@ import numpy as np
 import pandas as pd
 
 
-def _cached_regex_matches(form_values, pattern, pattern_cache):
-    """같은 form에 대한 정규식 검색 결과를 재사용합니다."""
+def _matching_evidence(forms, unique_forms, targets, pattern, pattern_cache):
+    """청크 안에서 정규식에 일치한 문장과 개체 근거를 재사용합니다."""
     if pattern not in pattern_cache:
         regex = re.compile(pattern)
-        unique_forms = form_values.drop_duplicates()
         pattern_cache[pattern] = {
-            form: [match.group(0) for match in regex.finditer(form)]
+            form: matches
             for form in unique_forms
+            if (matches := [match.group(0) for match in regex.finditer(form)])
         }
 
-    return form_values.map(pattern_cache[pattern])
+    matches_by_form = pattern_cache[pattern]
+    return [
+        ", ".join(match for match in matches_by_form.get(form, ()) if target in match) if target else ""
+        for form, target in zip(forms, targets)
+    ]
 
 
 # 과거 오류 이력의 빈도가 높았던 개체명
@@ -39,61 +43,33 @@ def ext_e002(output_data):
 
 # <개체명: 태그> 중 오태깅 사전에 등록된 개체명
 def ext_e003(output_data, mistag_data):
-    form_values = output_data["form"].fillna("")
-    entity_names = output_data["entity_name"].fillna("").astype(str)
-
-    # 동일 패턴의 정규식 탐지 결과 재사용
+    forms = output_data["form"].fillna("").tolist()
+    unique_forms = set(forms)
+    entity_names = output_data["entity_name"].fillna("").astype(str).tolist()
     pattern_cache = {}
 
     for rule in mistag_data.itertuples(index=False):
-        rule_id = rule.rule_id
-        sub_rule_id = rule.sub_rule_id
-        pattern = str(rule.pattern).strip()
-
-        pattern_search = _cached_regex_matches(form_values, pattern, pattern_cache)
-        result_col = f"{rule_id}_{sub_rule_id}"
-        pattern_col = f"{result_col}_PATTERN"
-
-        output_data[result_col] = [
-            bool(entity_name) and any(entity_name in match for match in matches)
-            for matches, entity_name in zip(pattern_search, entity_names)
-        ]
-
-        output_data[pattern_col] = [
-            ", ".join(match for match in matches if entity_name and entity_name in match)
-            for matches, entity_name in zip(pattern_search, entity_names)
-        ]
+        result_col = f"{rule.rule_id}_{rule.sub_rule_id}"
+        evidence = _matching_evidence(forms, unique_forms, entity_names, str(rule.pattern).strip(), pattern_cache)
+        output_data[result_col] = list(map(bool, evidence))
+        output_data[f"{result_col}_PATTERN"] = evidence
 
     return output_data
 
 # <개체명: DT> 중 구조적 오류가 의심되는 개체명
 def ext_e004(output_data, tag_data):
     tag_data_ = tag_data[tag_data["rule_id"].eq("EXT_E004")]
-    form_values = output_data["form"].fillna("")
-    entity_taggings = output_data["entity_tagging"].fillna("").astype(str)
-
-    # 동일 패턴의 정규식 탐지 결과 재사용
+    forms = output_data["form"].fillna("").tolist()
+    unique_forms = set(forms)
+    entity_taggings = output_data["entity_tagging"].fillna("").astype(str).tolist()
     pattern_cache = {}
 
     for rule in tag_data_.itertuples(index=False):
-        rule_id = rule.rule_id
-        sub_rule_id = rule.sub_rule_id
-        pattern = str(rule.pattern).strip()
+        result_col = f"{rule.rule_id}_{rule.sub_rule_id}"
+        evidence = _matching_evidence(forms, unique_forms, entity_taggings, str(rule.pattern).strip(), pattern_cache)
+        output_data[result_col] = list(map(bool, evidence))
+        output_data[f"{result_col}_PATTERN"] = evidence
 
-        pattern_search = _cached_regex_matches(form_values, pattern, pattern_cache)
-        result_col = f"{rule_id}_{sub_rule_id}"
-        pattern_col = f"{result_col}_PATTERN"
-
-        output_data[result_col] = [
-            bool(entity_tagging) and any(entity_tagging in match for match in patterns)
-            for patterns, entity_tagging in zip(pattern_search, entity_taggings)
-        ]
-
-        output_data[pattern_col] = [
-            ", ".join(pattern for pattern in patterns if entity_tagging and entity_tagging in pattern)
-            for patterns, entity_tagging in zip(pattern_search, entity_taggings)
-        ]
-        
     return output_data
 
 # <개체명: EV> 중 DT 표현이 포함된 개체명
@@ -127,33 +103,19 @@ def ext_e005(output_data, tag_data):
 def ext_e006(output_data, tag_data):
     tag_data_ = tag_data[tag_data["rule_id"].eq("EXT_E006")]
     ev_mask = output_data["entity_type"].eq("EV")
-
-    forms = output_data["form"].fillna("").astype(str)
-    entity_taggings = output_data["entity_tagging"].fillna("").astype(str)
+    forms = output_data.loc[ev_mask, "form"].fillna("").astype(str).tolist()
+    unique_forms = set(forms)
+    entity_taggings = output_data.loc[ev_mask, "entity_tagging"].fillna("").astype(str).tolist()
     pattern_cache = {}
 
     for rule in tag_data_.itertuples(index=False):
-        rule_id = rule.rule_id
-        sub_rule_id = rule.sub_rule_id
-        result_col = f"{rule_id}_{sub_rule_id}"
+        result_col = f"{rule.rule_id}_{rule.sub_rule_id}"
         pattern_col = f"{result_col}_PATTERN"
-
-        pattern_search = _cached_regex_matches(
-            forms,
-            str(rule.pattern).strip(),
-            pattern_cache,
-        )
-
-        output_data[result_col] = [
-            True if tagging and any(tagging in match for match in matches) else False
-            for matches, tagging in zip(pattern_search, entity_taggings)
-        ]
-        
-        output_data[pattern_col] = [
-            ", ".join(match for match in matches if tagging and tagging in match)
-            for matches, tagging in zip(pattern_search, entity_taggings)
-        ]
-
-        output_data.loc[~ev_mask, [result_col, pattern_col]] = [False, ""]
+        evidence = _matching_evidence(forms, unique_forms, entity_taggings, str(rule.pattern).strip(), pattern_cache)
+        output_data[result_col] = [False] * len(output_data)
+        output_data[pattern_col] = [""] * len(output_data)
+        if forms:
+            output_data.loc[ev_mask, result_col] = list(map(bool, evidence))
+            output_data.loc[ev_mask, pattern_col] = evidence
 
     return output_data

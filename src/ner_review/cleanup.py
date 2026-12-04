@@ -12,8 +12,7 @@ from collections import Counter, defaultdict
 from itertools import groupby
 from pathlib import Path
 
-import ijson
-
+from src.data_processing.prepare.source_json import sentences, stream_source
 from src.ner_review.cleanup_response import add_reports, export_reviews, latest_cases, post_candidates, post_review_queue
 from src.ner_review.cleanup_rules import BASE, csv_rows, normalize, plain, proposals, read_history, roster, spans
 from src.ner_review.cleanup_rules import ROOT
@@ -21,50 +20,6 @@ from src.ner_review.cleanup_rules import ROOT
 
 def packed(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
-
-
-# 원본 읽기 — JSON 전체를 메모리에 올리지 않고 기사 단위로 읽는다.
-def stream_source(path):
-    """document 배열은 기사 단위로 순회하고 다른 최상위 필드는 원형 보존."""
-    with path.open("rb") as file:
-        if file.read(3) != b"\xef\xbb\xbf":
-            file.seek(0)
-        events = iter(ijson.parse(file, use_float=True))
-        if next(events) != ("", "start_map", None):
-            raise ValueError(str(path))
-        for prefix, event, key in events:
-            if event == "end_map":
-                break
-            if prefix or event != "map_key":
-                raise ValueError(str(path))
-            if key == "document":
-                if next(events)[:2] != ("document", "start_array"):
-                    raise ValueError("document 배열 필요")
-                for _, kind, value in events:
-                    if kind == "end_array":
-                        break
-                    if kind != "start_map":
-                        raise ValueError("기사 객체 필요")
-                    yield True, key, read_value(events, kind, value)
-            else:
-                _, kind, value = next(events)
-                yield False, key, read_value(events, kind, value)
-
-
-def read_value(events, kind, value):
-    builder = ijson.common.ObjectBuilder()
-    builder.event(kind, value)
-    depth = int(kind in {"start_map", "start_array"})
-    while depth:
-        _, kind, value = next(events)
-        builder.event(kind, value)
-        depth += int(kind in {"start_array", "start_map"}) - int(kind in {"end_array", "end_map"})
-    return builder.value
-
-
-def sentences(doc):
-    for paragraph in doc["paragraph"]:
-        yield from paragraph["sentence"]
 
 
 # 승인 이력 — 기사 문맥이 같은 경우에만 과거 수정안을 연결한다.

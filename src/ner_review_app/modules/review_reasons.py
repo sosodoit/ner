@@ -8,6 +8,7 @@ import json
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import MappingProxyType
@@ -135,19 +136,27 @@ def _reason_files():
     return tuple(sorted(files))
 
 
-@st.cache_data(max_entries=128, show_spinner=False)
+def _read_only(value):
+    if isinstance(value, dict):
+        return MappingProxyType({key: _read_only(item) for key, item in value.items()})
+    if isinstance(value, list):
+        return tuple(_read_only(item) for item in value)
+    return value
+
+
+@st.cache_resource(max_entries=32, show_spinner=False)
 def _read_reason_file(signature):
     records = []
     try:
         with Path(signature[0]).open(encoding="utf-8") as source:
             for number, line in enumerate(source, 1):
                 try:
-                    records.append(_validate_record(json.loads(line)))
+                    records.append(_read_only(_validate_record(json.loads(line))))
                 except (ValueError, TypeError, KeyError) as exc:
                     logger.warning("검수 사유 제외 %s:%s · %s", signature[0], number, exc)
     except (OSError, UnicodeError):
         logger.warning("검수 사유 파일 읽기 실패: %s", signature[0], exc_info=True)
-    return records
+    return tuple(records)
 
 
 @st.cache_resource(max_entries=1, show_spinner=False)
@@ -222,7 +231,7 @@ def _reason_position(reason, sentence):
     """본문과 일치하는 선택적 위치만 반환. 과거·잘못된 위치는 미지정 처리."""
     position = reason.get("position")
     target = reason.get("target")
-    if not isinstance(position, dict) or not target:
+    if not isinstance(position, Mapping) or not target:
         return None
     start, end = position.get("start"), position.get("end")
     if (type(start) is int and type(end) is int
