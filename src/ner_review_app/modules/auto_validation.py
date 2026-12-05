@@ -4,7 +4,7 @@
 # * 작성일: 2026-12-01
 # * 설명: 저장 출처를 유지한 일괄처리·추가검수 통합 조회
 # ***************************************************
-from src.config.source_versions import visible_version_sql
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, visible_review_versions, visible_version_sql
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data
@@ -27,23 +27,46 @@ VALIDATION_CTE = f"""
     )
 """
 
+VALIDATION_VERSIONS = [VISIBLE_SOURCE_VERSION, *visible_review_versions()]
+
 
 def validation_source(reviewer):
     return VALIDATION_CTE, [reviewer, reviewer]
 
 
 def load_validation_scopes(reviewer):
-    query, params = validation_source(reviewer)
+    # 유일키의 (data_version, press) 순서를 이용해 같은 언론사의 행을 건너뛴다.
+    scopes = []
+    params = [VALIDATION_VERSIONS]
+    for storage, table, condition in (
+        ('batch', 'ner_human_review', "AND r.review_method = '일괄처리'"),
+        ('add', 'ner_human_review_add', ''),
+    ):
+        lookup = f'''SELECT r.press FROM public.{table} r
+            WHERE r.data_version = v.data_version AND r.press IS NOT NULL
+            AND %s IN (r.assignee, '김소희', '김주영') {condition}'''
+        scopes.append(f'''{storage}_scopes AS (
+            SELECT v.data_version, first_press.press FROM versions v
+            CROSS JOIN LATERAL ({lookup} ORDER BY r.press LIMIT 1) first_press
+            UNION ALL
+            SELECT v.data_version, next_press.press FROM {storage}_scopes v
+            CROSS JOIN LATERAL ({lookup} AND r.press > v.press ORDER BY r.press LIMIT 1) next_press
+        )''')
+        params.extend([reviewer, reviewer])
+    query = 'WITH RECURSIVE versions AS (SELECT unnest(%s::text[]) AS data_version), ' + ', '.join(scopes)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
         return conn.execute(query + '''
-            SELECT DISTINCT press, data_version, storage FROM validation ORDER BY press, data_version DESC
+            SELECT press, data_version, 'batch' AS storage FROM batch_scopes
+            UNION ALL
+            SELECT press, data_version, 'add' AS storage FROM add_scopes
+            ORDER BY press, data_version DESC
         ''', params).fetchall()
 
 
 def load_validation_articles(reviewer, press, version, storage, status, search, after='', retained=None):
     query, params = validation_source(reviewer)
-    params.extend([press, version, version, storage, storage, search, f'%{search}%', f'%{search}%',
+    params.extend([VALIDATION_VERSIONS, press, version, version, storage, storage, search, f'%{search}%', f'%{search}%',
                    press, f'%{search}%', status, status, retained, after])
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
@@ -51,7 +74,7 @@ def load_validation_articles(reviewer, press, version, storage, status, search, 
             SELECT doc_id, COUNT(*) AS sentence_count,
                    BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
             FROM validation
-            WHERE press = %s AND (%s::text IS NULL OR data_version = %s)
+            WHERE data_version = ANY(%s) AND press = %s AND (%s::text IS NULL OR data_version = %s)
               AND (%s::text IS NULL OR storage = %s)
             GROUP BY doc_id
             HAVING (%s = '' OR BOOL_OR(doc_id ILIKE %s OR sentence_id ILIKE %s)

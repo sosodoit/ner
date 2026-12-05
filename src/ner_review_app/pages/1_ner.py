@@ -19,7 +19,8 @@ from src.ner_review_app.modules.review_rows import load_review_rows, review_cach
 from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_entity_filter
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
-from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, METHOD_DISPLAY_NAMES, REVIEW_SCOPE_CTES
+from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, METHOD_DISPLAY_NAMES
+from src.ner_review_app.modules.review_targets import REVIEW_PAGE_SCOPE_CTES as REVIEW_SCOPE_CTES
 from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
 from src.ner_review_app.modules.additional_reviews import save_added_review
 from src.ner_review_app.modules.article_reviews import press_from_id
@@ -843,18 +844,39 @@ def fetch_rule_results(
     completion_status="전체", retained_doc_id=None,
 ):
     """본문 없이 기사 색인을 캐시하고 페이지·완료 조건은 색인에 적용한다."""
-    scope_ctes, params = review_list_ctes(
-        selected_press, data_versions, selected_types, review_method, assignee,
-        search_text, response_review_needed, response_review_status,
-        "전체",
-    )
-    entity_condition = "TRUE"
+    if (review_method == "휴먼검수" and set(selected_types) == set(ERROR_TYPES)
+            and response_review_needed == response_review_status == "전체"):
+        # 계엄기사 기본 목록의 배정·완료 산식은 검수행으로 결정된다. 룰·판정은 선택 기사에서만 조회한다.
+        scope_ctes = f"""
+            eligible AS (
+                SELECT h.data_version, h.press, h.doc_id, h.sentence_id, h.review_status, h.assignee,
+                       NULL::text AS final_result
+                FROM public.ner_human_review h
+                WHERE h.press = %s AND h.data_version = ANY(%s) AND h.review_method = '휴먼검수'
+                  AND {visible_version_sql('h.data_version')}
+            ), assigned_article_status AS (
+                SELECT eligible.*, BOOL_AND(review_status IS NOT DISTINCT FROM '완료')
+                    OVER (PARTITION BY press, doc_id) AS article_completed
+                FROM eligible WHERE %s IN (assignee, '김소희', '김주영')
+            ), filtered AS (
+                SELECT * FROM assigned_article_status
+                WHERE %s = '' OR doc_id ILIKE %s OR sentence_id ILIKE %s
+            )
+        """
+        term = search_text.strip()
+        params = [selected_press, list(data_versions), assignee, term, f"%{term}%", f"%{term}%"]
+    else:
+        scope_ctes, params = review_list_ctes(
+            selected_press, data_versions, selected_types, review_method, assignee,
+            search_text, response_review_needed, response_review_status, "전체",
+        )
+    entity_matches = "TRUE"
     if selected_entity is not None:
-        entity_condition = """EXISTS (
+        entity_matches = """BOOL_OR(EXISTS (
             SELECT 1 FROM public.ner_entity_location l
             WHERE l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
               AND l.entity_name = %s AND l.entity_type = %s
-        )"""
+        )) OVER (PARTITION BY s.doc_id)"""
         params.extend(selected_entity)
     if review_method == HUMAN_REVIEW_METHOD:
         press_counts = """SELECT COUNT(*) AS press_article_count,
@@ -864,7 +886,7 @@ def fetch_rule_results(
         press_counts = "SELECT COUNT(DISTINCT doc_id) AS press_article_count, 0 AS final_errors FROM eligible"
     query = f"""
         WITH {scope_ctes}, entity_docs AS (
-            SELECT s.*, BOOL_OR({entity_condition}) OVER (PARTITION BY s.doc_id) AS entity_matches
+            SELECT s.*, {entity_matches} AS entity_matches
             FROM filtered s
         ), counts AS (
             {press_counts}
@@ -1521,6 +1543,7 @@ with st.sidebar.popover(f"언론사 ({st.session_state[press_widget_key]})", wid
         press_options,
         key=press_widget_key,
         label_visibility="collapsed",
+        on_change=(lambda: st.query_params.update(press=st.session_state[press_widget_key])) if requested_press else None,
     )
 
 selected_press = st.session_state[press_widget_key]
