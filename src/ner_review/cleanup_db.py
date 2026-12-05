@@ -134,7 +134,7 @@ def save_review_batch(connection, rows, review_case, source_version, assignee, v
                   AND a.original_form=r.source
                   AND a.data_version=(%s::jsonb ->> r.press)
             )""", (json.dumps(versions,ensure_ascii=False),))
-            # xmin이 같을 때만 갱신한다. 실행 도중 사람이 저장한 수정문을 보존한다.
+            # 작업 사본 이후 변경과 담당자명이 자동정제로 유지된 화면 저장을 모두 보호한다.
             # 기존 original_form은 갱신하지 않는다. 불일치는 원문 적재 상태를 바로잡은 뒤 처리한다.
             updated = connection.execute(f"""UPDATE public.ner_human_review_add t SET
                 modified_form=r.modified_form,
@@ -149,6 +149,10 @@ def save_review_batch(connection, rows, review_case, source_version, assignee, v
                 FROM cleanup_result r WHERE {match} AND t.xmin::text=r.row_version
                   AND t.original_form IS NOT DISTINCT FROM r.source
                   AND t.assignee = '자동정제'
+                  AND NOT (
+                      COALESCE(t.change_log, '[]'::jsonb) @> '[{{"작업":"추가검수 수정"}}]'::jsonb
+                      OR COALESCE(t.change_log, '[]'::jsonb) @> '[{{"작업":"기사조회 수정"}}]'::jsonb
+                  )
             """, (assignee,json.dumps(versions,ensure_ascii=False))).rowcount
             inserted = connection.execute("""INSERT INTO public.ner_human_review_add (
                 data_version,press,doc_id,sentence_id,original_form,modified_form,
