@@ -22,7 +22,7 @@ from src.ner_review_app.modules.review_reasons import load_review_reasons, revie
 from src.ner_review_app.modules._article_list_state import get_article_list_state, render_article_selector
 
 
-def save_sentence(row, key, reviewer, no_issue, position, storage, completion_status):
+def save_sentence(row, key, reviewer, no_issue, position, storage, completion_status, context_key):
     if st.session_state.get(key + '_conflict'):
         return
     form = st.session_state[key]
@@ -47,6 +47,8 @@ def save_sentence(row, key, reviewer, no_issue, position, storage, completion_st
         st.session_state[key + '_saved'] = True
         st.session_state.pop(key + '_error', None)
         position.pop('completion_check_failed_doc_id', None)
+        if st.session_state.get(context_key):
+            position['refresh_context'] = True
     except Exception as exc:
         st.session_state[key + '_conflict'] = str(exc)
         return
@@ -78,8 +80,9 @@ def reload_sentence(row, key, reviewer):
 
 
 @st.fragment
-def render_validation_sentence(index, key, reviewer, position, multiple_versions, storage, completion_status, reason_history=()):
-    if position.get('completed_doc_id'):
+def render_validation_sentence(index, key, reviewer, position, multiple_versions, storage, completion_status,
+                               context_key, reason_history=()):
+    if position.get('completed_doc_id') or position.pop('refresh_context', False):
         st.rerun()
     row = st.session_state[key + '_row']
     conflict = st.session_state.get(key + '_conflict')
@@ -115,10 +118,10 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
             complete, normal = st.columns(2)
             complete.form_submit_button('재수정완료' if row['review_status'] == '완료' else '수정완료',
                 key=key + '_complete', width='stretch', disabled=not editable or bool(conflict),
-                on_click=save_sentence, args=(row, key, reviewer, False, position, storage, completion_status))
+                on_click=save_sentence, args=(row, key, reviewer, False, position, storage, completion_status, context_key))
             normal.form_submit_button('이상없음', key=key + '_normal', width='stretch',
                 disabled=not editable or bool(conflict), on_click=save_sentence,
-                args=(row, key, reviewer, True, position, storage, completion_status))
+                args=(row, key, reviewer, True, position, storage, completion_status, context_key))
         if conflict:
             st.warning(conflict + ' 입력 중인 수정문은 보존되어 있습니다.')
             st.button('최신 내용 불러오기', key=key + '_reload', on_click=reload_sentence, args=(row, key, reviewer))
@@ -141,6 +144,23 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
             render_rule_detections(collect_rule_detections(rules))
             st.caption('수정완료 또는 이상없음을 눌러 저장하세요.')
         render_review_assistant(row, key, reason_history, current)
+
+
+@st.fragment
+def render_validation_context(press, doc_id, key):
+    if not st.toggle('전체 기사보기', key=key):
+        return
+    with st.container(border=True, height=300):
+        try:
+            context = load_validation_context(press, doc_id)
+        except Exception as exc:
+            st.error(f'원본 기사 조회 실패: {exc}')
+            return
+        if not context:
+            st.caption('원본 기사 문맥이 없습니다.')
+        for sentence in context:
+            st.caption(sentence['sentence_id'])
+            st.markdown(highlighted_form(sentence['final_form']), unsafe_allow_html=True)
 
 
 render_review_reference_styles()
@@ -219,9 +239,7 @@ try:
         select_after_completion(article_ids, position, starts[-1], selection_key)
         doc_id = render_article_selector(article_ids, position, starts[-1], selection_key)
         previous, page, following = st.columns([0.5, 2, 0.5])
-        if previous.button('‹', disabled=len(starts) == 1, help='이전 페이지', width='stretch'):
-            starts.pop()
-            st.rerun()
+        previous.button('‹', disabled=len(starts) == 1, help='이전 페이지', width='stretch', on_click=starts.pop)
         first = (len(starts) - 1) * 10 + 1
         last = first + len(article_ids) - 1
         page.markdown(
@@ -229,9 +247,8 @@ try:
             f'{len(starts)} 페이지 <span style="color:#94a3b8;">({first:,}–{last:,})</span></div>',
             unsafe_allow_html=True,
         )
-        if following.button('›', disabled=not has_next, help='다음 페이지', width='stretch'):
-            starts.append(article_ids[-1])
-            st.rerun()
+        following.button('›', disabled=not has_next, help='다음 페이지', width='stretch',
+                         on_click=starts.append, args=(article_ids[-1],))
 
     rows = load_validation_sentences(reviewer, press, doc_id, version, storage)
     if not rows:
@@ -240,15 +257,9 @@ try:
     article_versions = sorted({r['data_version'] for r in rows}, reverse=True)
     rows.sort(key=lambda r: (tuple((0, int(p)) if p.isdigit() else (1, p) for p in r['sentence_id'].split('.')),
                              r['data_version'], r['storage']))
-    if st.toggle('전체 기사보기', key=selection_key + '_context'):
-        with st.container(border=True, height=300):
-            context = load_validation_context(press, doc_id)
-            if not context:
-                st.caption('원본 기사 문맥이 없습니다.')
-            for sentence in context:
-                st.caption(sentence['sentence_id'])
-                form = sentence['final_form']
-                st.markdown(highlighted_form(form), unsafe_allow_html=True)
+    context_key = selection_key + '_context'
+    position.pop('refresh_context', None)
+    render_validation_context(press, doc_id, context_key)
 
     # 일괄처리·일괄저장은 잠시 숨김. 기존 구현은 1_ner.py에 주석으로 보존.
     # st.button('일괄처리', on_click=apply_batch_processing, ...)
@@ -268,7 +279,7 @@ try:
             st.session_state[key + '_saved'] = True
         render_validation_sentence(
             index, key, reviewer, position, len(article_versions) > 1, storage, status,
-            reason_histories.get(review_reason_key(row), ()),
+            context_key, reason_histories.get(review_reason_key(row), ()),
         )
 
 except Exception as exc:

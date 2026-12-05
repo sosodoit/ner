@@ -1729,19 +1729,12 @@ except Exception as exc:
     st.error(f"검수 기사 조회 실패: {exc}")
     st.stop()
 
-grouped = group_sentences(rows, selected_rules)
-
 #---------------------------------------------------------------------------------------------------------
 # 데이터 가공 - 기사별 문장 및 데이터 버전 구성
 #---------------------------------------------------------------------------------------------------------
-# 조회 결과를 기사별로 묶기
-docs = {}
-for sentence_key, item in grouped.items():
-    doc_key = (item["data_version"], item["doc_id"])
-    docs.setdefault(doc_key, []).append(sentence_key)
-
+article_index = {(row["data_version"], row["doc_id"]): row for row in rows}
 versions_by_doc = {}
-for version, doc_id in sorted(docs):
+for version, doc_id in sorted(article_index):
     versions_by_doc.setdefault(doc_id, []).append(version)
 page_doc_ids = sorted(versions_by_doc, key=document_sort_key)
 has_next = offset + len(page_doc_ids) < filtered_article_count
@@ -1781,26 +1774,6 @@ else:
 if selected_doc_key is not None:
     if position.get('completion_check_failed_doc_id') == selected_id:
         st.warning('문장은 저장되었습니다. 기사 완료 여부를 확인하지 못해 현재 기사에 머무릅니다.')
-    # 일괄처리만 현재 페이지 전체를 적재하고, 개별 검수는 선택 기사만 적재한다.
-    detail_doc_ids = page_doc_ids if selected_review_method == BATCH_REVIEW_METHOD else [selected_id]
-    try:
-        detail_rows = [
-            row for doc_id in detail_doc_ids
-            for row in fetch_review_details(
-                selected_press, press_versions[selected_press], selected_types, doc_id,
-                selected_review_method, authenticated_assignee, search_text,
-                response_review_needed, response_review_status,
-            )
-        ]
-    except Exception as exc:
-        st.error(f"검수 문장 조회 실패: {exc}")
-        st.stop()
-    grouped = group_sentences(detail_rows, selected_rules)
-    docs = {}
-    for sentence_key in grouped:
-        docs.setdefault(sentence_key[:2], []).append(sentence_key)
-    for sentence_key, item in grouped.items():
-        restore_review_widgets(sentence_key, item)
 
     st.html(f"""
         <style>
@@ -2225,7 +2198,7 @@ else:
     article_method = selected_review_method
     reference_status = "전체"
     if selected_review_method == HUMAN_REVIEW_METHOD:
-        if grouped[docs[selected_doc_key][0]]["final_result"] == "error":
+        if article_index[selected_doc_key]["final_result"] == "error":
             reference_status = "error"
         else:
             # 최종 정상에는 다른 방식에 배정된 기사도 포함된다.
@@ -2240,25 +2213,31 @@ else:
         help="선택한 기사의 모든 문장을 표시합니다.",
     )
 
-    if show_full_article:
-        full_article_rows = fetch_article_sentences(
-            selected_doc_key[0],
-            selected_doc_key[1],
-            selected_press,
-            authenticated_assignee,
-            article_method,
-            selected_types,
-            response_review_needed,
-            reference_status,
-        )
-        display_grouped = group_sentences(full_article_rows, selected_rules)
-        selected_sentence_keys = sorted(
-            display_grouped,
-            key=sentence_sort_key,
-        )
-    else:
-        display_grouped = grouped
-        selected_sentence_keys = docs[selected_doc_key]
+    try:
+        if show_full_article:
+            sentence_rows = fetch_article_sentences(
+                selected_version, selected_id, selected_press, authenticated_assignee,
+                article_method, selected_types, response_review_needed, reference_status,
+            )
+        else:
+            detail_doc_ids = page_doc_ids if selected_review_method == BATCH_REVIEW_METHOD else [selected_id]
+            sentence_rows = [
+                row for doc_id in detail_doc_ids
+                for row in fetch_review_details(
+                    selected_press, press_versions[selected_press], selected_types, doc_id,
+                    selected_review_method, authenticated_assignee, search_text,
+                    response_review_needed, response_review_status,
+                )
+            ]
+    except Exception as exc:
+        st.error(f"검수 문장 조회 실패: {exc}")
+        st.stop()
+
+    display_grouped = group_sentences(sentence_rows, selected_rules)
+    selected_sentence_keys = (
+        sorted(display_grouped, key=sentence_sort_key) if show_full_article
+        else [key for key in display_grouped if key[:2] == selected_doc_key]
+    )
 
     # 전체 기사보기에서는 상태 필터를 건너뛰고 기존 필터 선택값은 유지
     if not show_full_article and completion_status != "전체" and (
@@ -2281,33 +2260,25 @@ else:
         item = display_grouped[sentence_key]
         restore_review_widgets(sentence_key, item)
 
-    selected_doc_id = selected_doc_key[1]
+    if selected_sentence_keys:
+        try:
+            response_results = fetch_response_results(
+                selected_version, selected_press, selected_id,
+                response_review_needed, reference_status, selected_types,
+            )
+        except Exception as exc:
+            st.error(f"검수 참고 정보 조회 실패: {exc}")
+            st.stop()
 
-    try:
-        response_results = fetch_response_results(
-            selected_doc_key[0],
-    #---------------------------------------------------------------------------------------------------------
-    # 본문 - 검수 참고 정보 조회 및 연결
-    #---------------------------------------------------------------------------------------------------------
-            selected_press,
-            selected_doc_id,
-            response_review_needed,
-            reference_status,
-            selected_types,
-        )
-    except Exception as exc:
-        st.error(f"검수 참고 정보 조회 실패: {exc}")
-        st.stop()
-
-    reason_histories = load_review_reasons(selected_press, selected_doc_id)
-    for sentence_key in selected_sentence_keys:
-        item = display_grouped[sentence_key]
-        item["responses"] = response_results.get(item["sentence_id"], [])
-        item["reason_history"] = reason_histories.get(review_reason_key(item), ())
+        reason_histories = load_review_reasons(selected_press, selected_id)
+        for sentence_key in selected_sentence_keys:
+            item = display_grouped[sentence_key]
+            item["responses"] = response_results.get(item["sentence_id"], [])
+            item["reason_history"] = reason_histories.get(review_reason_key(item), ())
 
 #     if selected_review_method == BATCH_REVIEW_METHOD and not show_full_article:
 #         # 이미 조회한 현재 페이지의 배정 문장만 사용해 전체 데이터 적재와 숨은 변경을 피한다.
-#         batch_grouped = grouped
+#         batch_grouped = display_grouped
 #         batch_sentence_keys = list(batch_grouped)
 #     #---------------------------------------------------------------------------------------------------------
 #     # 일괄처리 - 현재 페이지 대상 및 저장 대기 문장 구성

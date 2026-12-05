@@ -258,6 +258,76 @@ def accept_latest_article_row(row, key):
     st.session_state.pop(key + '_conflict',None)
 
 
+@st.fragment
+def render_article_body(press, selected_doc_id, source_version, reviewer, entity_type, selected_entity, priority_entity):
+    try:
+        sentences = load_article(press, selected_doc_id, source_version)
+        if not sentences:
+            missing_article = (source_version, press, selected_doc_id)
+            if st.session_state.get('unassigned_missing_article') != missing_article:
+                st.session_state['unassigned_missing_article'] = missing_article
+                load_article_page.clear()
+                load_entity_page.clear()
+                st.rerun()
+            st.info("조건에 맞는 기사가 없습니다.")
+            return
+        st.session_state.pop('unassigned_missing_article', None)
+        read_only_source = source_version != VISIBLE_SOURCE_VERSION
+        rule_detections = article_rule_detections(source_version, press, selected_doc_id) if read_only_source else {}
+        editable_source = is_review_admin(reviewer) and not read_only_source
+        if selected_entity:
+            st.caption(f"강조: {selected_entity[0]} · {selected_entity[1]} · 전체 출현 {priority_entity['mention_count']:,}회")
+        elif entity_type:
+            st.caption(f"강조: {entity_type} 분류의 개체")
+        #---------------------------------------------------------------------------------------------------------
+        # 본문 - 원문 및 수정완료 문장의 개체 강조 표시
+        #---------------------------------------------------------------------------------------------------------
+        st.caption("붉은 부분은 원문에서 바뀐 구간, 초록 부분은 수정된 결과입니다.")
+        for index, row in enumerate(sentences, start=1):
+            with st.container(border=True):
+                st.caption(f"문장 {index:02d} · {row['sentence_id']} · " + ' / '.join(row['labels']))
+                before, after = comparison_forms(row['form'],row['final_form'],entity_type,selected_entity)
+                st.markdown('<div style="margin-bottom:0.35rem;font-weight:600;">원문</div>',unsafe_allow_html=True)
+                st.markdown(before,unsafe_allow_html=True)
+                st.markdown('<div style="margin-top:0.9rem;margin-bottom:0.35rem;font-weight:600;">최종 반영문</div>',unsafe_allow_html=True)
+                st.markdown(after,unsafe_allow_html=True)
+                if read_only_source:
+                    detections = rule_detections.get(row['sentence_id'], [])
+                    if detections:
+                        with st.expander('룰 검출'):
+                            for detection in detections:
+                                st.caption(detection['target'])
+                                if detection['pattern']:
+                                    st.text(detection['pattern'])
+                    else:
+                        st.caption('룰 검출 결과 없음')
+                if editable_source:
+                    key = 'article_edit_' + hashlib.md5(repr((reviewer,press,selected_doc_id,row['sentence_id'])).encode()).hexdigest()
+                    conflict = st.session_state.get(key + '_conflict',False)
+                    if not conflict:
+                        if key not in st.session_state or st.session_state.get(key + '_snapshot') != row['review_snapshot']:
+                            accept_latest_article_row(row,key)
+                        st.session_state[key + '_expected'] = row
+                    with st.expander('문장 수정'):
+                        if not row['editable']:
+                            st.warning('현재 원문과 다른 기존 검수행이 있습니다. 버전 정합성 확인 후 수정할 수 있습니다.')
+                        with st.form(key + '_form',border=False,enter_to_submit=False):
+                            st.text_area('수정문 입력',key=key,height=100,persist_state='session',disabled=not row['editable'])
+                            complete_col,normal_col=st.columns(2)
+                            complete_col.form_submit_button('수정완료',key=key+'_complete',width='stretch',
+                                disabled=not row['editable'] or conflict,on_click=submit_article_edit,args=(key,reviewer,False))
+                            normal_col.form_submit_button('이상없음',key=key+'_normal',width='stretch',
+                                disabled=not row['editable'] or conflict,on_click=submit_article_edit,args=(key,reviewer,True))
+                        error=st.session_state.get(key+'_error')
+                        if error:
+                            st.warning(error)
+                        if conflict:
+                            st.button('최신 내용 불러오기',key=key+'_reload',on_click=accept_latest_article_row,args=(row,key))
+
+    except Exception as exc:
+        st.error(f"기사 조회 실패: {exc}")
+
+
 reviewer = authenticate_reviewer()
 source_version = selected_source()
 read_only_source = source_version != VISIBLE_SOURCE_VERSION
@@ -351,9 +421,8 @@ try:
         # 사이드바 - 기사 목록 페이지 이동
         #---------------------------------------------------------------------------------------------------------
         previous, page_col, following = st.columns([0.5, 2, 0.5])
-        if previous.button("‹", key="unassigned_article_previous", help="이전 페이지", disabled=len(starts) == 1, width="stretch"):
-            starts.pop()
-            st.rerun()
+        previous.button("‹", key="unassigned_article_previous", help="이전 페이지", disabled=len(starts) == 1,
+                        width="stretch", on_click=starts.pop)
         first = (len(starts) - 1) * PAGE_SIZE + 1
         last = first + len(article_ids) - 1
         page_col.markdown(
@@ -361,76 +430,15 @@ try:
             f'{len(starts)} 페이지 <span style="color:#94a3b8">({f"{first:,}–{last:,}" if article_ids else "0"})</span></div>',
             unsafe_allow_html=True,
         )
-        if following.button("›", key="unassigned_article_next", help="다음 페이지", disabled=not has_next, width="stretch"):
-            starts.append(article_ids[-1])
-            st.rerun()
+        following.button("›", key="unassigned_article_next", help="다음 페이지", disabled=not has_next,
+                         width="stretch", on_click=starts.append, args=(article_ids[-1] if article_ids else "",))
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 선택 기사 조회
     #---------------------------------------------------------------------------------------------------------
     if selected_doc_id is None:
         st.info("조건에 맞는 기사가 없습니다.")
         st.stop()
-    sentences = load_article(press, selected_doc_id, source_version)
-    rule_detections = article_rule_detections(source_version, press, selected_doc_id) if read_only_source else {}
-    if not sentences:
-        load_article_page.clear()
-        load_entity_page.clear()
-        st.rerun()
-    #---------------------------------------------------------------------------------------------------------
-    # 본문 - 문장 순서 정렬 및 기사 정보 표시
-    #---------------------------------------------------------------------------------------------------------
-    sentences.sort(key=lambda row: tuple(
-        (0, int(part)) if part.isdigit() else (1, part)
-        for part in row["sentence_id"].split(".")
-    ))
-    if selected_entity:
-        st.caption(f"강조: {selected_entity[0]} · {selected_entity[1]} · 전체 출현 {priority_entity['mention_count']:,}회")
-    elif entity_type:
-        st.caption(f"강조: {entity_type} 분류의 개체")
-    #---------------------------------------------------------------------------------------------------------
-    # 본문 - 원문 및 수정완료 문장의 개체 강조 표시
-    #---------------------------------------------------------------------------------------------------------
-    st.caption("붉은 부분은 원문에서 바뀐 구간, 초록 부분은 수정된 결과입니다.")
-    for index, row in enumerate(sentences, start=1):
-        with st.container(border=True):
-            st.caption(f"문장 {index:02d} · {row['sentence_id']} · " + ' / '.join(row['labels']))
-            before, after = comparison_forms(row['form'],row['final_form'],entity_type,selected_entity)
-            st.markdown('<div style="margin-bottom:0.35rem;font-weight:600;">원문</div>',unsafe_allow_html=True)
-            st.markdown(before,unsafe_allow_html=True)
-            st.markdown('<div style="margin-top:0.9rem;margin-bottom:0.35rem;font-weight:600;">최종 반영문</div>',unsafe_allow_html=True)
-            st.markdown(after,unsafe_allow_html=True)
-            if read_only_source:
-                detections = rule_detections.get(row['sentence_id'], [])
-                if detections:
-                    with st.expander('룰 검출'):
-                        for detection in detections:
-                            st.caption(detection['target'])
-                            if detection['pattern']:
-                                st.text(detection['pattern'])
-                else:
-                    st.caption('룰 검출 결과 없음')
-            if is_review_admin(reviewer) and not read_only_source:
-                key = 'article_edit_' + hashlib.md5(repr((reviewer,press,selected_doc_id,row['sentence_id'])).encode()).hexdigest()
-                conflict = st.session_state.get(key + '_conflict',False)
-                if not conflict:
-                    if key not in st.session_state or st.session_state.get(key + '_snapshot') != row['review_snapshot']:
-                        accept_latest_article_row(row,key)
-                    st.session_state[key + '_expected'] = row
-                with st.expander('문장 수정'):
-                    if not row['editable']:
-                        st.warning('현재 원문과 다른 기존 검수행이 있습니다. 버전 정합성 확인 후 수정할 수 있습니다.')
-                    with st.form(key + '_form',border=False,enter_to_submit=False):
-                        st.text_area('수정문 입력',key=key,height=100,persist_state='session',disabled=not row['editable'])
-                        complete_col,normal_col=st.columns(2)
-                        complete_col.form_submit_button('수정완료',key=key+'_complete',width='stretch',
-                            disabled=not row['editable'] or conflict,on_click=submit_article_edit,args=(key,reviewer,False))
-                        normal_col.form_submit_button('이상없음',key=key+'_normal',width='stretch',
-                            disabled=not row['editable'] or conflict,on_click=submit_article_edit,args=(key,reviewer,True))
-                    error=st.session_state.get(key+'_error')
-                    if error:
-                        st.warning(error)
-                    if conflict:
-                        st.button('최신 내용 불러오기',key=key+'_reload',on_click=accept_latest_article_row,args=(row,key))
+    render_article_body(press, selected_doc_id, source_version, reviewer, entity_type, selected_entity, priority_entity)
 
 except Exception as exc:
     st.error(f"기사 조회 실패: {exc}")
