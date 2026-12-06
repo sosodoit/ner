@@ -61,7 +61,7 @@ def invalidate_sentence(row, reviewer):
     load_method_data.clear()
 
 
-def save_human_review(row, form, status, reviewer, *, operation='휴먼검수 수정', required_method=None):
+def save_human_review(row, form, status, reviewer, *, operation='휴먼검수 수정', required_method=None, assigned_only=False):
     if not reviewer or not isinstance(form,str) or status not in ('완료','미완료'):
         raise ValueError('담당자와 수정문, 검수 상태를 확인하세요.')
     with get_postgre_connect() as conn:
@@ -81,7 +81,7 @@ def save_human_review(row, form, status, reviewer, *, operation='휴먼검수 �
               AND (%s OR assignee=%s) AND (%s::text IS NULL OR review_method=%s)
             RETURNING xmin::text AS row_version
         ''',(form,status,form,status,history,row['data_version'],row['press'],row['doc_id'],row['sentence_id'],
-             version,is_review_admin(reviewer),reviewer,required_method,required_method)).fetchone()
+             version,not assigned_only and is_review_admin(reviewer),reviewer,required_method,required_method)).fetchone()
         if saved is None:
             raise ValueError('담당자가 변경되었거나 저장 권한이 없습니다. 최신 내용을 확인하세요.')
     advance_snapshot(row,snapshot,'human',saved['row_version'])

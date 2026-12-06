@@ -23,8 +23,8 @@ def source_changed():
         if key.startswith(('unassigned_', 'article_edit_', 'dashboard_')):
             del st.session_state[key]
 
-def render_source_selector():
-    admin=is_review_admin(get_authenticated_reviewer())
+def render_source_selector(reviewer):
+    admin = is_review_admin(reviewer)
     options=list(SOURCE_LABELS) if admin else [VISIBLE_SOURCE_VERSION]
     if st.session_state.get('active_source_version') not in options:
         st.session_state['active_source_version']=VISIBLE_SOURCE_VERSION

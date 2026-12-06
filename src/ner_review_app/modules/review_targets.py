@@ -107,6 +107,7 @@ REVIEW_PAGE_SCOPE_CTES = f"""
             LIMIT 1
         ) r ON TRUE
         WHERE {REVIEW_SENTENCE_SCOPE}
+          AND h.doc_id IN (SELECT doc_id FROM owned_review_docs)
     ), {ARTICLE_VERDICT_CTES}
 """
 

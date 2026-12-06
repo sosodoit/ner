@@ -77,7 +77,7 @@ def load_added_review_sentences(press, doc_id, version=None):
         """, params).fetchall()
 
 
-def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False, operation='추가검수 수정'):
+def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False, operation='추가검수 수정', assigned_only=False):
     """조회 시점의 행만 갱신하여 다른 담당자·자동처리의 변경 덮어쓰기 방지."""
     if status not in ("완료", "미완료"):
         raise ValueError("검수 상태를 확인하세요.")
@@ -96,6 +96,12 @@ def save_added_review(row, modified_form, status, reviewer, *, allow_insert=Fals
                               "검수문": modified_form, "이후상태": status,
                               "검수실행버전": row.get("review_data_version")}, ensure_ascii=False)
         if allow_insert and row.get("row_version") is None:
+            if assigned_only:
+                owned = conn.execute('''SELECT 1 FROM public.ner_human_review
+                    WHERE data_version=%s AND press=%s AND doc_id=%s AND assignee=%s
+                    LIMIT 1 FOR SHARE''', (row.get('review_data_version'), row['press'], row['doc_id'], reviewer)).fetchone()
+                if not owned or snapshot['human']:
+                    raise ValueError('배정된 기사의 미배정 참고 문장만 추가 검수할 수 있습니다.')
             saved = conn.execute("""
                 INSERT INTO public.ner_human_review_add (
                     data_version, press, doc_id, sentence_id, original_form, modified_form,
@@ -129,10 +135,10 @@ def save_added_review(row, modified_form, status, reviewer, *, allow_insert=Fals
                         %s::jsonb || jsonb_build_object('시각', now(), '이전값', to_jsonb(a) - 'change_log'))
                 WHERE data_version = %s AND press = %s AND doc_id = %s AND sentence_id = %s
                   AND xmin::text = %s
-                  AND %s IN (a.assignee, '김소희', '김주영', '정유민')
+                  AND (a.assignee = %s OR (NOT %s AND %s IN ('김소희', '김주영', '정유민')))
                 RETURNING xmin::text AS row_version
             """, (modified_form, status, modified_form, reviewer, reviewer, status, history, row["data_version"],
-                  row["press"], row["doc_id"], row["sentence_id"], row["row_version"], reviewer)).fetchone()
+                  row["press"], row["doc_id"], row["sentence_id"], row["row_version"], reviewer, assigned_only, reviewer)).fetchone()
             if saved is None:
                 raise ValueError("다른 작업에서 이 문장이 변경되었거나 담당자가 달라 저장할 수 없습니다. 기사를 다시 불러온 뒤 확인하세요.")
     advance_snapshot(row,snapshot,'add',saved['row_version'])

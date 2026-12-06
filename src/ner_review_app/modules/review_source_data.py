@@ -2,15 +2,13 @@
 # ***************************************************
 # * 모듈명: 리뷰 원본 조회 보조
 # * 작성일: 2026-12-04
-# * 설명: 원본별 개체 검색과 명시적 파생 버전의 룰 조회
+# * 설명: 원본별 개체 검색
 # ***************************************************
 import streamlit as st
-from src.config.source_versions import DERIVED_SOURCE_VERSIONS
 from src.ner_review_app.modules.source_access import require_source_access
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
-from src.ner_review_app.modules.rule_details import load_article_rule_details
 
 
 def review_entity_condition(source, entity_type, selected_entity):
@@ -58,11 +56,3 @@ def _load_review_entities(source, press, entity_type, search, frequent_first, af
             WHERE d.data_version=%s AND d.publisher=%s {article_condition} GROUP BY 1,2
         ) SELECT * FROM frequencies WHERE {' AND '.join(filters) or 'TRUE'}
         ORDER BY mention_count {direction},entity_name {direction},entity_type {direction} LIMIT 31''',params).fetchall()
-
-
-def article_rule_detections(source, press, doc_id):
-    require_source_access(source)
-    versions=[v for v,s in DERIVED_SOURCE_VERSIONS.items() if s==source and v.rsplit('_',1)[-1]==press]
-    if len(versions)!=1:
-        raise ValueError('해당 원본·언론사의 룰 버전 연결을 확인하세요.')
-    return load_article_rule_details(versions[0],doc_id)

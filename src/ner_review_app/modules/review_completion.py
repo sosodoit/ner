@@ -12,15 +12,12 @@ from src.ner_review_app.modules.auto_validation import VALIDATION_CTE
 
 def review_article_complete(press, doc_id, reviewer, method):
     source = 'human_review_sentences' if method == HUMAN_REVIEW_METHOD else 'review_sentences'
-    condition = 'TRUE' if method == HUMAN_REVIEW_METHOD else 'review_method = %s'
-    params = [press, None, doc_id, reviewer]
-    if method != HUMAN_REVIEW_METHOD:
-        params.append(method)
+    params = [press, None, doc_id, reviewer, method]
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
         row = conn.execute(f'''WITH {REVIEW_SCOPE_CTES}
             SELECT COUNT(*) > 0 AND BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
-            FROM {source} WHERE %s IN (assignee, '김소희', '김주영') AND {condition}
+            FROM {source} WHERE assignee = %s AND review_method = %s
         ''', params).fetchone()
     return bool(row['completed'])
 
