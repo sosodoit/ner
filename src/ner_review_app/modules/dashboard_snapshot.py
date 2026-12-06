@@ -19,6 +19,11 @@ from src.config import get_postgre_connect
 
 
 JOB_LOCK = 'ner_review_dashboard_snapshot_refresh'
+LATEST_REFRESH_STATUS_SQL = f"""(
+    SELECT CASE WHEN status='running' AND pg_try_advisory_xact_lock(hashtextextended('{JOB_LOCK}',0))
+                THEN 'failed' ELSE status END
+    FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1
+)"""
 
 
 @st.cache_resource
@@ -70,12 +75,12 @@ def load_dashboard_refresh_state(source_version=VISIBLE_SOURCE_VERSION):
     with get_postgre_connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')
         connection.execute("SET LOCAL statement_timeout='3s'")
-        row = connection.execute("""SELECT
+        row = connection.execute(f"""SELECT
             (SELECT s.snapshot_id FROM public.ner_review_dashboard_snapshot s
              JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
              WHERE s.schema_version=1 AND l.status='succeeded'
               AND s.verification->>'source_data_version'=%s ORDER BY s.snapshot_id DESC LIMIT 1),
-            (SELECT status FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1)
+            {LATEST_REFRESH_STATUS_SQL}
         """, (source_version,)).fetchone()
     return {'snapshot_id': row[0], 'status': row[1]}
 
@@ -103,6 +108,12 @@ DATA_COLUMNS = {
                        'automatic_count', 'automatic_pending_count', 'automatic_pending_sentences',
                        'human_target_count', 'display_target_count', 'display_completed_count'],
 }
+AUTOMATIC_COMPLETED_COLUMNS = ['automatic_completed_count', 'automatic_completed_sentences']
+DASHBOARD_SENTENCE_COLUMNS = [
+    'original_sentences', 'automatic_sentences', 'target_sentences', 'completed_sentences',
+    'original_review_completed_count', 'original_review_incomplete_count',
+    'original_review_completed_sentences', 'original_review_incomplete_sentences',
+]
 
 
 @st.cache_data(ttl=15, max_entries=4, show_spinner=False)
@@ -111,8 +122,8 @@ def _load_dashboard_snapshot(source_version):
     with get_postgre_connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')
         connection.execute("SET LOCAL statement_timeout='3s'")
-        row = connection.execute("""SELECT s.snapshot_id,s.source_as_of,s.completed_at,s.payload,s.verification,
-                (SELECT status FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1)
+        row = connection.execute(f"""SELECT s.snapshot_id,s.source_as_of,s.completed_at,s.payload,s.verification,
+                {LATEST_REFRESH_STATUS_SQL}
             FROM public.ner_review_dashboard_snapshot s
             JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
             WHERE s.schema_version=1 AND l.status='succeeded'
@@ -125,10 +136,16 @@ def _load_dashboard_snapshot(source_version):
         raise ValueError('정합성 검증이 완료되지 않은 집계입니다.')
     if set(payload) != set(DATA_COLUMNS):
         raise ValueError('저장된 집계의 데이터 구성이 올바르지 않습니다.')
-    for name, columns in DATA_COLUMNS.items():
+    data_columns = dict(DATA_COLUMNS)
+    if any('automatic_completed_count' in record for record in payload['dashboard_summary']):
+        for name in ('dashboard_summary', 'sample_summary'):
+            data_columns[name] = [*data_columns[name], *AUTOMATIC_COMPLETED_COLUMNS]
+    if any('original_sentences' in record for record in payload['dashboard_summary']):
+        data_columns['dashboard_summary'] = [*data_columns['dashboard_summary'], *DASHBOARD_SENTENCE_COLUMNS]
+    for name, columns in data_columns.items():
         if not isinstance(payload[name], list) or any(set(record) != set(columns) for record in payload[name]):
             raise ValueError(f'{name}: 저장된 집계 컬럼이 올바르지 않습니다.')
-    data = {name: pd.DataFrame(payload[name], columns=columns) for name, columns in DATA_COLUMNS.items()}
+    data = {name: pd.DataFrame(payload[name], columns=columns) for name, columns in data_columns.items()}
     if verification.get('row_counts') != {name: len(frame) for name, frame in data.items()}:
         raise ValueError('저장된 집계의 행 수가 검증 기록과 다릅니다.')
     validate_snapshot(data)
@@ -201,6 +218,25 @@ def validate_snapshot(data):
         ('human_target_count', 'human_target_count'),
     ):
         pd.testing.assert_series_equal(dashboard[display], sample[source], check_names=False, check_dtype=False)
+    if set(AUTOMATIC_COMPLETED_COLUMNS) & (set(dashboard.columns) | set(sample.columns)):
+        for column in AUTOMATIC_COMPLETED_COLUMNS:
+            pd.testing.assert_series_equal(dashboard[column], sample[column], check_dtype=False)
+        if ((dashboard.automatic_completed_count > dashboard.automatic_count)
+                | (dashboard.automatic_completed_sentences < dashboard.automatic_completed_count)).any():
+            raise ValueError('자동수정 완료 기사·문장 건수가 올바르지 않습니다.')
+    if set(DASHBOARD_SENTENCE_COLUMNS) & set(dashboard.columns):
+        if not set(DASHBOARD_SENTENCE_COLUMNS).issubset(dashboard.columns) or not (
+            (dashboard.original_count <= dashboard.original_sentences)
+            & (dashboard.completed_sentences <= dashboard.target_sentences)
+            & (dashboard.completed_count <= dashboard.completed_sentences)
+            & (dashboard.incomplete_count <= dashboard.target_sentences - dashboard.completed_sentences)
+            & (dashboard.automatic_count <= dashboard.automatic_sentences)
+            & (dashboard.original_review_completed_count + dashboard.original_review_incomplete_count <= dashboard.original_count)
+            & (dashboard.original_review_completed_sentences + dashboard.original_review_incomplete_sentences <= dashboard.original_sentences)
+            & (dashboard.original_review_completed_count <= dashboard.original_review_completed_sentences)
+            & (dashboard.original_review_incomplete_count <= dashboard.original_review_incomplete_sentences)
+        ).all():
+            raise ValueError('검수현황과 원본 처리 현황의 문장·기사 건수가 올바르지 않습니다.')
     fixed = ['original_count', 'rule_count', 'rule_error_count', 'rule_normal_count',
              'batch_count', 'martial_count']
     pd.testing.assert_frame_equal(summary[fixed], dashboard[fixed], check_dtype=False)

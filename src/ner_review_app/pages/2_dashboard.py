@@ -27,7 +27,7 @@ from src.ner_review_app.modules.review_targets import METHOD_DISPLAY_NAMES
 from src.ner_review_app.modules.dashboard_snapshot import (
     load_dashboard_snapshot, request_dashboard_refresh, dashboard_refresh_pending, load_dashboard_refresh_state,
 )
-from src.ner_review_app.modules.review_statistics import refresh_dashboard
+from src.ner_review_app.modules.review_statistics import load_assignment_status, refresh_dashboard
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -81,13 +81,23 @@ def assignment_target_query(press, review_methods, completion_status, error_type
             WHERE h.press = %s AND h.review_method = ANY(%s)
               AND {visible_version_sql('h.data_version')}
             GROUP BY h.data_version, h.press, h.doc_id, h.review_method
+            UNION ALL
+            SELECT a.data_version, a.press, a.doc_id, '일괄처리',
+                   BOOL_AND(a.review_status IS NOT DISTINCT FROM '완료'), TRUE
+            FROM public.ner_human_review_add a
+            WHERE a.press = %s AND '일괄처리' = ANY(%s)
+              AND {visible_version_sql('a.data_version')}
+              AND %s
+            GROUP BY a.data_version, a.press, a.doc_id
         )
         SELECT data_version, press, doc_id, review_method FROM assignment_articles
-        WHERE matches_error AND (%s OR completed = %s)
+        GROUP BY data_version, press, doc_id, review_method
+        HAVING BOOL_OR(matches_error) AND (%s OR BOOL_AND(completed) = %s)
     """
     params = (
         set(error_types) == set(ASSIGNMENT_ERROR_TYPES), list(error_types), list(error_types),
-        press, list(review_methods), completion_status == "전체", completion_status == "완료",
+        press, list(review_methods), press, list(review_methods), set(error_types) == set(ASSIGNMENT_ERROR_TYPES),
+        completion_status == "전체", completion_status == "완료",
     )
     return query, params
 
@@ -117,8 +127,14 @@ def assign_articles(press, review_methods, assignee, article_count, password, co
               AND h.doc_id = t.doc_id
               AND h.review_method = t.review_method
             RETURNING h.data_version, h.press, h.doc_id, h.review_method
+        ), updated_add AS (
+            UPDATE public.ner_human_review_add AS a SET assignee = %s
+            FROM target_articles AS t
+            WHERE a.data_version = t.data_version AND a.press = t.press AND a.doc_id = t.doc_id
+              AND t.review_method = '일괄처리' AND %s
+            RETURNING a.data_version, a.press, a.doc_id, t.review_method
         )
-        SELECT COUNT(DISTINCT (data_version, press, doc_id, review_method)) FROM updated
+        SELECT COUNT(*) FROM (SELECT * FROM updated UNION SELECT * FROM updated_add) AS assigned
     """
 
     try:
@@ -132,7 +148,8 @@ def assign_articles(press, review_methods, assignee, article_count, password, co
             ).fetchone()[0]
             if not locked:
                 return False, '같은 언론사의 배정이 진행 중입니다. 완료 후 다시 시도하세요.'
-            assigned_count = connection.execute(update_query, (*params, article_count, assignee)).fetchone()[0]
+            assigned_count = connection.execute(update_query, (*params, article_count, assignee, assignee,
+                set(error_types) == set(ASSIGNMENT_ERROR_TYPES))).fetchone()[0]
     except (SerializationFailure, LockNotAvailable, DeadlockDetected):
         return False, '배정 중 검수 상태나 담당자가 변경되었습니다. 대상 조건을 다시 확인하고 시도하세요.'
 
@@ -144,18 +161,22 @@ def assign_articles(press, review_methods, assignee, article_count, password, co
 #---------------------------------------------------------------------------------------------------------
 # 화면 - 검수 현황 렌더링
 #---------------------------------------------------------------------------------------------------------
-def render_method_statistics(row, methods):
-    """기사 집계는 그대로 사용하고 괄호 안에 해당 범위의 문장 수를 표시한다."""
+def format_review_counts(sentences, articles):
+    return [f'{int(s):,} ({int(a):,})' for s, a in zip(sentences, articles)]
+
+
+def render_method_statistics(row, methods, sentence_view):
     values = methods.loc[methods['press'] == row.press].set_index('review_method')
     values = values[[
         'assigned_count', 'target_count', 'completed_count',
         'assigned_sentences', 'target_sentences', 'completed_sentences', 'rule_sentences',
-    ]].reindex(['자동수정(미완료)', '휴먼검수', 'LLM검수'], fill_value=0).copy()
-    values.loc['자동수정(미완료)', ['assigned_count', 'target_count']] = row.automatic_pending_count
-    values.loc['자동수정(미완료)', 'target_sentences'] = row.automatic_pending_sentences
+    ]].reindex(['자동수정', '휴먼검수', 'LLM검수'], fill_value=0).copy()
+    automatic_completed = getattr(row, 'automatic_completed_count', None)
+    if automatic_completed is not None:
+        values.loc['자동수정', ['target_count', 'completed_count']] = automatic_completed
+        values.loc['자동수정', ['target_sentences', 'completed_sentences']] = row.automatic_completed_sentences
     values['룰검출대상'] = values['assigned_count']
     values['rule_display_sentences'] = values['assigned_sentences']
-    values.loc['자동수정(미완료)', ['룰검출대상', 'rule_display_sentences']] = 0
     values.loc['LLM검수', '룰검출대상'] = row.rule_count
     values.loc['LLM검수', 'rule_display_sentences'] = values.loc['LLM검수', 'rule_sentences']
     values['LLM검수대상'] = 0
@@ -164,13 +185,22 @@ def render_method_statistics(row, methods):
     values.loc['LLM검수', 'llm_display_sentences'] = values.loc['LLM검수', 'assigned_sentences']
     values['미완료 기사'] = values['target_count'] - values['completed_count']
     values['pending_sentences'] = values['target_sentences'] - values['completed_sentences']
-    values['완료율'] = values['completed_count'].div(values['target_count'].replace(0, float('nan'))).fillna(0).mul(100)
+    completed, target = ('completed_sentences', 'target_sentences') if sentence_view else ('completed_count', 'target_count')
+    values['완료율'] = values[completed].div(values[target].replace(0, float('nan'))).mul(100)
+    if not automatic_completed:
+        values.loc['자동수정', '완료율'] = float('nan')
     for articles, sentences in (
         ('룰검출대상', 'rule_display_sentences'), ('LLM검수대상', 'llm_display_sentences'),
         ('target_count', 'target_sentences'), ('completed_count', 'completed_sentences'),
         ('미완료 기사', 'pending_sentences'),
     ):
-        values[articles] = [f'{int(a)} ({int(s)})' for a, s in zip(values[articles], values[sentences])]
+        first, second = (sentences, articles) if sentence_view else (articles, sentences)
+        values[articles] = format_review_counts(values[first], values[second])
+    if automatic_completed is None:
+        values.loc['자동수정', ['target_count', 'completed_count', '미완료 기사']] = '—'
+        st.caption('자동수정 완료분은 다음 검증된 집계에서 표시됩니다.')
+    else:
+        st.caption('자동수정의 최종검수대상은 자동 처리 문장이 모두 완료된 기사입니다.')
     values.index = values.index.map(lambda method: METHOD_DISPLAY_NAMES.get(method, method)).rename('검수방식')
     display = values[['룰검출대상', 'LLM검수대상', 'target_count', 'completed_count', '미완료 기사', '완료율']].reset_index().rename(
         columns={'target_count': '최종검수대상', 'completed_count': '완료기사'},
@@ -183,26 +213,28 @@ def render_method_statistics(row, methods):
     })
 
 
-@st.fragment(run_every='3s')
-def watch_dashboard_refresh(snapshot_id, refreshing, refresh_status, completed_at):
+def watch_dashboard_refresh(snapshot_id, refreshing, refresh_status, source_as_of):
+    source = selected_source()
     try:
-        state = load_dashboard_refresh_state(selected_source())
+        state = load_dashboard_refresh_state(source)
     except Exception:
         st.warning('집계 진행 상태를 확인하지 못했습니다. 기존 현황을 유지합니다.')
         return
     running = state['status'] == 'running' or dashboard_refresh_pending()
-    # 열린 현황 화면의 fragment에서만 15분 주기 재집계 요청.
+    # 화면을 열거나 조작할 때 집계가 오래되었으면 재집계 요청.
     now = datetime.now(timezone.utc)
-    last_request = st.session_state.get('dashboard_auto_refresh_requested_at')
-    if (not running and (now - completed_at).total_seconds() >= 900
-            and (last_request is None or (now - last_request).total_seconds() >= 900)):
-        st.session_state['dashboard_auto_refresh_requested_at'] = now
+    request_key = f'dashboard_auto_refresh_requested_at_{source}'
+    last_request = st.session_state.get(request_key)
+    retry_interval = 300 if state['status'] == 'failed' else 60
+    if (not running and state['snapshot_id'] == snapshot_id and (now - source_as_of).total_seconds() >= 900
+            and (last_request is None or (now - last_request).total_seconds() >= retry_interval)):
+        st.session_state[request_key] = now
         try:
-            running = request_dashboard_refresh(selected_source()) or dashboard_refresh_pending()
+            running = request_dashboard_refresh(source) or dashboard_refresh_pending()
         except Exception:
             st.warning('자동 재집계를 시작하지 못했습니다. 기존 현황을 유지합니다.')
     if running:
-        st.caption('재집계 중입니다. 약 90초가 걸리며 완료되면 자동으로 갱신됩니다.')
+        st.caption('재집계 중입니다. 완료되면 화면이 자동으로 갱신됩니다.')
     if state['snapshot_id'] != snapshot_id or state['status'] != refresh_status or running != refreshing:
         load_dashboard_snapshot.clear()
         st.rerun()
@@ -210,6 +242,7 @@ def watch_dashboard_refresh(snapshot_id, refreshing, refresh_status, completed_a
 
 def render_review_statistics(data):
     summary = data["dashboard_summary"]
+    sentence_view = 'original_sentences' in summary
 
     #---------------------------------------------------------------------------------------------------------
     # 상단 - 검수 현황 안내 및 새로고침
@@ -229,17 +262,21 @@ def render_review_statistics(data):
                 st.rerun()
         source_time = metadata['source_as_of'].astimezone(ZoneInfo('Asia/Seoul'))
         completed_time = metadata['completed_at'].astimezone(ZoneInfo('Asia/Seoul'))
-        st.caption(f"집계 기준: {source_time:%Y-%m-%d %H:%M:%S} · 완료: {completed_time:%H:%M:%S} · 15분마다 자동 갱신")
+        st.caption(f"집계 기준: {source_time:%Y-%m-%d %H:%M:%S} · 완료: {completed_time:%H:%M:%S}")
+        st.caption('화면을 열거나 조작할 때 15분 이상 지난 집계는 자동으로 갱신합니다.')
         st.caption("새로고침을 누르면 즉시 재집계를 시작합니다. 집계 중에는 직전 정상 결과를 표시합니다.")
         if metadata['refresh_status'] == 'failed':
             st.warning('최근 집계가 실패하여 직전 정상 집계를 표시하고 있습니다.')
-        watch_dashboard_refresh(metadata['snapshot_id'], refreshing, metadata['refresh_status'], metadata['completed_at'])
+        watch_refresh = st.fragment(run_every='3s' if refreshing else None)(watch_dashboard_refresh)
+        watch_refresh(metadata['snapshot_id'], refreshing, metadata['refresh_status'], metadata['source_as_of'])
         if (datetime.now(timezone.utc) - metadata['source_as_of']).total_seconds() > 1800:
             st.warning('집계 기준시각이 30분 이상 지났습니다. 갱신 상태를 확인해 주세요.')
-        st.caption("집계 단위는 고유 기사 건수입니다.")
-        st.caption('계엄기사·휴먼검수·자동수정(미완료)는 같은 기사가 중복될 수 있어, 유형별 건수의 단순 합계와 전체검수대상은 다를 수 있습니다.')
-        st.caption('전체검수대상 = 전체검수완료 + 전체검수미완료이며, 전체검수대상에서는 기사 중복을 제외합니다.')
-        st.caption('검수방식별 현황은 기사건수 (문장건수)로 표시하며, 완료율은 기사 기준입니다. 일부 문장만 완료된 기사는 미완료로 집계합니다.')
+        if sentence_view:
+            st.caption('건수는 문장건수 (기사건수)이며, 완료율은 완료 문장 ÷ 대상 문장입니다.')
+        else:
+            st.caption('직전 집계는 기사 기준입니다. 문장 기준 현황과 원본 처리 현황은 다음 정상 집계에서 표시됩니다.')
+        st.caption('전체검수대상은 검수방식이 겹치는 문장과 기사를 한 번만 세며 기존 자동수정 미완료분을 포함합니다.')
+        st.caption('미완료 대상 문장이 하나라도 남은 기사는 미완료 기사로 집계합니다.')
         # st.caption("**자동수정**은 추가처리 문장의 최신 결과가 모두 완료된 기사와 일괄처리 기사의 합집합입니다. 괄호는 일괄처리 기사 수입니다.")
         # st.caption("기존 검수대상 기사 안의 비대상 문장도 추가처리 집계에 포함합니다. 데이터버전명으로 제한하지 않습니다.")
         # st.caption("**자동수정(미완료)**는 추가처리 문장 중 미완료가 남은 고유 기사 수입니다.")
@@ -255,8 +292,9 @@ def render_review_statistics(data):
         # "언론사별 검수 방식",
         "담당자 배정",
     ], key='dashboard_tab', on_change='rerun')
-    if selected_source() != 'all_pass_ner_tagged_5':
-        st.caption('리뷰데이터1차 · 조회 전용. 원본·룰은 적재된 범위를 조회하며, LLM·배정 검수 결과가 없는 항목은 관련 검수 건수 0으로 표시합니다.')
+    review_source = selected_source() == 'review_ner_tagged_1'
+    if review_source:
+        st.caption('리뷰데이터1차 · 조회 전용')
     if tab1.open:
         with tab1:
             #---------------------------------------------------------------------------------------------------------
@@ -264,15 +302,31 @@ def render_review_statistics(data):
             #---------------------------------------------------------------------------------------------------------
             count_labels = {
                 "original_count": "원본기사", "automatic_count": "자동수정",
-                "automatic_pending_count": "자동수정(미완료)", "martial_count": "계엄기사", "rule_error_count": "휴먼검수",
+                "martial_count": "계엄기사", "rule_error_count": "휴먼검수",
                 "target_count": "전체검수대상", "completed_count": "전체검수완료", "incomplete_count": "전체검수미완료",
             }
-            totals = summary[[*count_labels, "batch_count"]].sum().to_dict()
-            display = pd.concat([pd.DataFrame([{"press": "전체합계", **totals}]), summary], ignore_index=True)
-            display["완료율"] = (display["completed_count"].div(display["target_count"].replace(0, float("nan"))).fillna(0).mul(100).round(1))
-            display["automatic_count"] = display.apply(
-                lambda row: f"{int(row['automatic_count'])} ({int(row['batch_count'])})", axis=1,
-            )
+            count_columns = list(count_labels)
+            display = summary[["press", *count_columns]].copy()
+            if sentence_view:
+                details = data['method_details']
+                for method, source_column, column in (
+                    ('휴먼검수', 'assigned_sentences', 'martial_sentences'),
+                    ('LLM검수', 'error_sentences', 'human_sentences'),
+                ):
+                    counts = details.loc[details.review_method == method].set_index('press')[source_column]
+                    display[column] = display.press.map(counts).fillna(0)
+                sentence_columns = ['original_sentences', 'automatic_sentences', 'martial_sentences', 'human_sentences',
+                                    'target_sentences', 'completed_sentences', 'incomplete_sentences']
+                display = display.join(summary[['original_sentences', 'automatic_sentences', 'target_sentences', 'completed_sentences']])
+                display['incomplete_sentences'] = display.target_sentences - display.completed_sentences
+                count_columns += sentence_columns
+            totals = display[count_columns].sum().to_dict()
+            display = pd.concat([pd.DataFrame([{"press": "전체합계", **totals}]), display], ignore_index=True)
+            completed, target = ('completed_sentences', 'target_sentences') if sentence_view else ('completed_count', 'target_count')
+            display["완료율"] = display[completed].div(display[target].replace(0, float("nan"))).fillna(0).mul(100).round(1)
+            if sentence_view:
+                for articles, sentences in zip(count_labels, sentence_columns):
+                    display[articles] = format_review_counts(display[sentences], display[articles])
             display = display[["press", *count_labels, "완료율"]].rename(columns={"press": "언론사", **count_labels})
             header_background = (
                 st.get_option("theme.dataframeHeaderBackgroundColor")
@@ -285,11 +339,7 @@ def render_review_statistics(data):
                 **{"background-color": header_background, "font-weight": "bold"},
             )
             styled_display = display.style
-            count_config = {
-                label: st.column_config.NumberColumn(format='%d')
-                for column, label in count_labels.items() if column != 'automatic_count'
-            }
-            count_config['완료율'] = st.column_config.ProgressColumn(min_value=0, max_value=100, format='%.1f%%')
+            count_config = {'완료율': st.column_config.ProgressColumn(min_value=0, max_value=100, format='%.1f%%')}
             for column, color in {
                 "전체검수대상": "#2563eb",
                 "전체검수완료": "#15803d",
@@ -322,11 +372,31 @@ def render_review_statistics(data):
                             st.rerun()
                     row = next(row for row in summary.itertuples(index=False) if row.press == selected_press)
                     try:
-                        render_method_statistics(row, data['method_details'])
+                        render_method_statistics(row, data['method_details'], sentence_view)
                     except Exception as exc:
                         st.error(f'검수방식별 현황 조회 실패: {exc}')
                 else:
-                    st.caption('아래 표에서 언론사명을 클릭하면 검수방식별 현황이 여기에 표시됩니다.')
+                    st.caption('언론사명을 클릭하면 검수방식별 현황이 여기에 표시됩니다.')
+            if sentence_view:
+                st.markdown('**원본 처리 현황**')
+                if review_source:
+                    st.caption('미완료에 LLM 판정 대기 문장을 포함합니다.')
+                bottom_columns = {
+                    '원본기사': ('original_sentences', 'original_count'),
+                    '완료건수': ('original_review_completed_sentences', 'original_review_completed_count'),
+                    '미완료건수': ('original_review_incomplete_sentences', 'original_review_incomplete_count'),
+                }
+                columns = [column for pair in bottom_columns.values() for column in pair]
+                bottom = pd.concat([
+                    pd.DataFrame([{'press': '전체합계', **summary[columns].sum().to_dict()}]),
+                    summary[['press', *columns]],
+                ], ignore_index=True).rename(columns={'press': '언론사'})
+                bottom['unreviewed_sentences'] = bottom.original_sentences - bottom.original_review_completed_sentences - bottom.original_review_incomplete_sentences
+                bottom['unreviewed_count'] = bottom.original_count - bottom.original_review_completed_count - bottom.original_review_incomplete_count
+                bottom_columns['미검수건수'] = ('unreviewed_sentences', 'unreviewed_count')
+                for label, (sentences, articles) in bottom_columns.items():
+                    bottom[label] = format_review_counts(bottom[sentences], bottom[articles])
+                st.dataframe(bottom[['언론사', *bottom_columns]], width='stretch', hide_index=True, alt='언론사별 원본 처리 현황')
 
     # if tab2.open:
     #     with tab2:
@@ -385,18 +455,17 @@ def render_review_statistics(data):
     if tab3.open and selected_source() == 'all_pass_ner_tagged_5':
         with tab3:
             st.session_state.pop("assignment_count_filter", None)
-            render_assignment_panel(data)
+            render_assignment_panel(data['assignments'])
 
 
 #---------------------------------------------------------------------------------------------------------
 # 화면 - 담당자 배정 독립 갱신
 #---------------------------------------------------------------------------------------------------------
 @st.fragment
-def render_assignment_panel(data):
+def render_assignment_panel(snapshot_assignments):
     result_message = st.session_state.pop("assignment_result_message", None)
     if result_message:
         st.success(result_message)
-        st.caption('배정은 저장됐으며, 배정 현황표에는 다음 집계에서 반영됩니다.')
     #---------------------------------------------------------------------------------------------------------
     # 본문 - 담당자 배정
     #---------------------------------------------------------------------------------------------------------
@@ -407,12 +476,24 @@ def render_assignment_panel(data):
         #---------------------------------------------------------------------------------------------------------
         # 담당자 배정 - 배정 현황 집계
         #---------------------------------------------------------------------------------------------------------
-        assignments = data["assignments"].copy()
+        include_totals = st.toggle('전체 배정 건수 표시', key='assignment_include_totals')
+        try:
+            assignments = load_assignment_status(include_totals)
+        except Exception as exc:
+            st.error(f'배정 현황을 조회하지 못했습니다: {exc}')
+            return
         assignment_display = assignments.pivot_table(
             index=["press", "assignee"], columns="review_method",
-            values="article_count", aggfunc="sum", fill_value=0,
+            values="pending_article_count", aggfunc="sum", fill_value=0,
         ).reindex(columns=METHOD_ORDER, fill_value=0).astype(int)
-        assignment_display.columns = [METHOD_DISPLAY_NAMES[method] for method in METHOD_ORDER]
+        assignment_display.columns = [f'{METHOD_DISPLAY_NAMES[method]} 미완료' for method in METHOD_ORDER]
+        if include_totals:
+            totals = assignments.pivot_table(
+                index=['press', 'assignee'], columns='review_method', values='article_count',
+                aggfunc='sum', fill_value=0,
+            ).reindex(index=assignment_display.index, columns=METHOD_ORDER, fill_value=0).astype(int)
+            totals.columns = [METHOD_DISPLAY_NAMES[method] for method in METHOD_ORDER]
+            assignment_display = totals.join(assignment_display)
         assignment_display = assignment_display.reset_index().rename(
             columns={"press": "언론사", "assignee": "담당자"},
         )
@@ -424,11 +505,10 @@ def render_assignment_panel(data):
         st.divider()
         st.markdown("**기사 배정/재배정**")
 
-        press_options = sorted(assignments["press"].dropna().unique().tolist())
-        press_options = [press for press in press_options if press != "미상"]
+        press_options = sorted((set(assignments['press'].dropna()) | set(snapshot_assignments['press'].dropna())) - {'미상'})
         existing_assignees = sorted(
             assignee
-            for assignee in assignments["assignee"].dropna().unique()
+            for assignee in set(assignments['assignee'].dropna()) | set(snapshot_assignments['assignee'].dropna())
             if assignee != "미배정"
         )
 
@@ -503,6 +583,8 @@ def render_assignment_panel(data):
                         assignment_error_types,
                     )
                     if success:
+                        load_assignment_status.clear()
+                        st.session_state.pop('assignment_count_filter', None)
                         refresh_dashboard()
                         load_dashboard_snapshot.clear()
                         load_review_rows.clear()
