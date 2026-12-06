@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS ner_human_review (
 CREATE INDEX IF NOT EXISTS idx_ner_human_review_press
     ON ner_human_review (press);
 
+CREATE INDEX IF NOT EXISTS idx_ner_human_review_assignee_press_version
+    ON ner_human_review (assignee, press, data_version, review_method, doc_id);
+
 CREATE INDEX IF NOT EXISTS idx_ner_human_review_status
     ON ner_human_review (review_status);
 
