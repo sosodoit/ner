@@ -10,7 +10,7 @@ import hashlib
 import streamlit as st
 from src.config.source_versions import VISIBLE_SOURCE_VERSION, SOURCE_LABELS
 from src.ner_review_app.modules.source_access import selected_source
-from src.ner_review_app.modules.review_source_data import load_review_entities, review_entity_condition, article_rule_detections
+from src.ner_review_app.modules.review_source_data import load_review_entities, review_entity_condition
 from pathlib import Path
 
 #---------------------------------------------------------------------------------------------------------
@@ -272,9 +272,7 @@ def render_article_body(press, selected_doc_id, source_version, reviewer, entity
             st.info("조건에 맞는 기사가 없습니다.")
             return
         st.session_state.pop('unassigned_missing_article', None)
-        read_only_source = source_version != VISIBLE_SOURCE_VERSION
-        rule_detections = article_rule_detections(source_version, press, selected_doc_id) if read_only_source else {}
-        editable_source = is_review_admin(reviewer) and not read_only_source
+        editable_source = is_review_admin(reviewer) and source_version == VISIBLE_SOURCE_VERSION
         if selected_entity:
             st.caption(f"강조: {selected_entity[0]} · {selected_entity[1]} · 전체 출현 {priority_entity['mention_count']:,}회")
         elif entity_type:
@@ -291,16 +289,6 @@ def render_article_body(press, selected_doc_id, source_version, reviewer, entity
                 st.markdown(before,unsafe_allow_html=True)
                 st.markdown('<div style="margin-top:0.9rem;margin-bottom:0.35rem;font-weight:600;">최종 반영문</div>',unsafe_allow_html=True)
                 st.markdown(after,unsafe_allow_html=True)
-                if read_only_source:
-                    detections = rule_detections.get(row['sentence_id'], [])
-                    if detections:
-                        with st.expander('룰 검출'):
-                            for detection in detections:
-                                st.caption(detection['target'])
-                                if detection['pattern']:
-                                    st.text(detection['pattern'])
-                    else:
-                        st.caption('룰 검출 결과 없음')
                 if editable_source:
                     key = 'article_edit_' + hashlib.md5(repr((reviewer,press,selected_doc_id,row['sentence_id'])).encode()).hexdigest()
                     conflict = st.session_state.get(key + '_conflict',False)
@@ -335,7 +323,7 @@ read_only_source = source_version != VISIBLE_SOURCE_VERSION
 with st.container(border=True):
     st.markdown("**기사조회**")
     if read_only_source:
-        st.caption("리뷰데이터1차 · 원본 및 룰 조회 전용")
+        st.caption("리뷰데이터1차 · 조회 전용")
     st.caption("배정 여부와 관계없이 모든 원본 기사를 조회합니다.")
     st.caption("전체 문장에 최신 완료 결과를 반영합니다. 검수중 수정안은 완료 전까지 최종 반영문에 적용하지 않습니다.")
 article_state = get_article_list_state(("sample", source_version))

@@ -19,6 +19,7 @@ from src.ner_review_app.modules.article_reviews import press_from_id
 from src.ner_review_app.modules.review_completion import validation_article_complete, select_after_completion
 from src.ner_review_app.modules.review_comparison import highlighted_form, comparison_forms
 from src.ner_review_app.modules.review_reasons import load_review_reasons, review_reason_key, render_review_assistant, render_review_reference_styles
+from src.ner_review_app.modules.review_reasons import prepare_review_focus, apply_review_focus
 from src.ner_review_app.modules._article_list_state import get_article_list_state, render_article_selector
 
 
@@ -35,7 +36,7 @@ def save_sentence(row, key, reviewer, no_issue, position, storage, completion_st
         expected = dict(row, row_version=st.session_state.get(key + '_version', row['row_version']))
         form = st.session_state[key]
         if row['storage'] == 'add':
-            version = save_added_review(expected, form, status, reviewer)
+            version = save_added_review(expected, form, status, reviewer, assigned_only=True)
         else:
             version = save_batch_validation(expected, form, status, reviewer)
         st.session_state[key + '_version'] = version
@@ -89,7 +90,10 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
     original = row['original_form'] or ''
     current = st.session_state.get(key, original)
     before, after = comparison_forms(original, current)
-    editable = row['storage'] == 'batch' or row['is_source_version']
+    reason_focus = prepare_review_focus(reason_history, key)
+    before = apply_review_focus(original, before, reason_focus)
+    after = apply_review_focus(current, after, reason_focus)
+    editable = row['assignee'] == reviewer and (row['storage'] == 'batch' or row['is_source_version'])
     edit, reference = st.columns([3, 1])
     with edit, st.container(border=True):
         label = '추가검수' if row['storage'] == 'add' else '일괄처리'
@@ -105,7 +109,9 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
         st.markdown(f"`문장 {index:02d} · {row['sentence_id']}` `{label}` `{status_label}`")
         if multiple_versions:
             st.caption(f"데이터버전: {row['data_version']}")
-        if not editable:
+        if row['assignee'] != reviewer:
+            st.caption('다른 담당자의 완료 문장 · 조회 전용')
+        elif not editable:
             st.warning('원본 버전 통합 승인 전에는 조회만 가능합니다.')
         st.markdown('<div style="margin-bottom:0.35rem; font-weight:600;">원문</div>', unsafe_allow_html=True)
         st.markdown(before, unsafe_allow_html=True)
@@ -143,16 +149,16 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
                 rules = [rules]
             render_rule_detections(collect_rule_detections(rules))
             st.caption('수정완료 또는 이상없음을 눌러 저장하세요.')
-        render_review_assistant(row, key, reason_history, current)
+        render_review_assistant(row, key, reason_history, current, focus=reason_focus)
 
 
 @st.fragment
-def render_validation_context(press, doc_id, key):
+def render_validation_context(press, doc_id, key, reviewer):
     if not st.toggle('전체 기사보기', key=key):
         return
     with st.container(border=True, height=300):
         try:
-            context = load_validation_context(press, doc_id)
+            context = load_validation_context(press, doc_id, reviewer)
         except Exception as exc:
             st.error(f'원본 기사 조회 실패: {exc}')
             return
@@ -169,20 +175,23 @@ state = get_article_list_state(('validation', reviewer))
 header = st.empty()
 
 try:
-    scopes = load_validation_scopes(reviewer)
+    search = st.sidebar.text_input('기사ID 또는 문장ID 검색', key='validation_search').strip()
+    press_filter = st.sidebar.container()
+    status = st.sidebar.radio('검수상태', ['전체', '미완료', '완료'], index=1, key='validation_status')
+    list_reviewer = None if status == '완료' else reviewer
+    scopes = load_validation_scopes(list_reviewer)
     if not scopes:
         st.info('조회 가능한 자동검수 대상이 없습니다.')
         st.stop()
     presses = sorted({r['press'] for r in scopes})
     if st.session_state.get('validation_press') not in presses:
         st.session_state['validation_press'] = presses[0]
-    search = st.sidebar.text_input('기사ID 또는 문장ID 검색', key='validation_search').strip()
     if state.get('last_id_search') != search:
         state['last_id_search'] = search
         inferred_press = press_from_id(search)
         if inferred_press in presses:
             st.session_state['validation_press'] = inferred_press
-    with st.sidebar.popover(f"언론사 ({st.session_state['validation_press']})", width='stretch'):
+    with press_filter.popover(f"언론사 ({st.session_state['validation_press']})", width='stretch'):
         press = st.radio('언론사 선택', presses, key='validation_press')
     # 버전은 선택하지 않고 전체 조회한다. 저장은 각 행의 원래 버전을 유지한다.
     version = None
@@ -191,8 +200,6 @@ try:
         st.session_state['validation_source'] = next(iter(sources))
     source = st.sidebar.radio('조회대상', list(sources), key='validation_source')
     storage = sources[source]
-    versions = sorted({r['data_version'] for r in scopes
-                       if r['press'] == press and (storage is None or r['storage'] == storage)}, reverse=True)
     with header.container(border=False):
         st.markdown(f'''
             <style>
@@ -205,14 +212,12 @@ try:
             </style>
             <div class="ner-info"><strong>언론사</strong> : <span>{html.escape(press)}</span></div>
             <div class="ner-info"><strong>조회대상</strong> : <span>{html.escape(source)}</span></div>
-            <div class="ner-info"><strong>데이터버전</strong> : <span>{html.escape(', '.join(versions))}</span></div>
         ''', unsafe_allow_html=True)
-    status = st.sidebar.radio('검수상태', ['전체', '미완료', '완료'], key='validation_status')
     position = state['positions'].setdefault((press, version, storage, status, search), {'starts': ['']})
     starts = position['starts']
     failed_doc = position.get('completion_check_failed_doc_id')
     retained = failed_doc if status == '미완료' and failed_doc == position.get('active_doc_id') else None
-    articles, has_next = load_validation_articles(reviewer, press, version, storage, status, search, starts[-1], retained)
+    articles, has_next = load_validation_articles(list_reviewer, press, version, storage, status, search, starts[-1], retained)
     article_ids = [r['doc_id'] for r in articles]
     st.sidebar.markdown('''
         <style>
@@ -225,7 +230,8 @@ try:
     ''', unsafe_allow_html=True)
     with st.sidebar.container(border=False, key='validation_articles'):
         article_count = articles[0].get('article_count', len(article_ids)) if articles else 0
-        st.markdown(f'**내 검수 기사 목록 <code style="color:#475569;">{article_count:,}</code>**', unsafe_allow_html=True)
+        list_label = '완료 기사 목록' if list_reviewer is None else '내 검수 기사 목록'
+        st.markdown(f'**{list_label} <code style="color:#475569;">{article_count:,}</code>**', unsafe_allow_html=True)
         if not article_ids:
             if len(starts) > 1:
                 starts.pop()
@@ -250,7 +256,7 @@ try:
         following.button('›', disabled=not has_next, help='다음 페이지', width='stretch',
                          on_click=starts.append, args=(article_ids[-1],))
 
-    rows = load_validation_sentences(reviewer, press, doc_id, version, storage)
+    rows = load_validation_sentences(list_reviewer, press, doc_id, version, storage)
     if not rows:
         st.info('대상이 변경되었습니다. 조회 조건을 다시 선택하세요.')
         st.stop()
@@ -259,7 +265,8 @@ try:
                              r['data_version'], r['storage']))
     context_key = selection_key + '_context'
     position.pop('refresh_context', None)
-    render_validation_context(press, doc_id, context_key)
+    if list_reviewer is not None or any(row['assignee'] == reviewer for row in rows):
+        render_validation_context(press, doc_id, context_key, reviewer)
 
     # 일괄처리·일괄저장은 잠시 숨김. 기존 구현은 1_ner.py에 주석으로 보존.
     # st.button('일괄처리', on_click=apply_batch_processing, ...)
