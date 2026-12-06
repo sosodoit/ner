@@ -15,9 +15,7 @@ import pandas as pd
 from psycopg.types.json import Jsonb
 
 from src.config import get_postgre_connect
-from src.ner_review_app.modules.review_statistics import (
-    METHOD_QUERY, _fetch_dataframe, collect_review_data,
-)
+from src.ner_review_app.modules.review_statistics import collect_review_data
 from src.ner_review_app.modules.dashboard_snapshot import JOB_LOCK, KEY_COLUMNS, validate_snapshot
 
 
@@ -51,12 +49,11 @@ def refresh_snapshot(source_version=VISIBLE_SOURCE_VERSION):
                 connection.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                 connection.execute("SET LOCAL statement_timeout='240s'")
                 connection.execute("SET LOCAL lock_timeout='2s'")
+                connection.execute("SET LOCAL work_mem='64MB'")
                 source_as_of, source_snapshot = connection.execute(
                     'SELECT clock_timestamp(),pg_current_snapshot()::text'
                 ).fetchone()
                 data = collect_review_data(connection, source_version)
-                with connection.cursor() as cursor:
-                    data['method_details'] = _fetch_dataframe(cursor, METHOD_QUERY, (None, None, None), source_version)
                 validate_snapshot(data)
                 payload = {name: frame.to_dict(orient='records') for name, frame in data.items()}
                 verification = {

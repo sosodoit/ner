@@ -2,4 +2,4 @@
 param([string]$PythonPath)
 $ErrorActionPreference = 'Stop'
 & (Join-Path $PSScriptRoot 'disable_dashboard_schedule.ps1')
-Write-Output '자동 집계는 검수현황 화면이 열려 있을 때만 15분 간격으로 요청합니다.'
+Write-Output '검수현황 화면을 열거나 조작할 때 집계 기준이 15분 이상 지났으면 자동 집계를 요청합니다.'
