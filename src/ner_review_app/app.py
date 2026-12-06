@@ -16,13 +16,35 @@ st.set_page_config(
     layout="wide",
 )
 
+from src.ner_review_app.modules.reviewer_auth import (
+    REVIEWER_QUERY_PARAM,
+    REVIEWER_TOKEN_QUERY_PARAM,
+    authenticate_reviewer,
+    get_authenticated_reviewer,
+)
 from src.ner_review_app.modules.source_access import render_source_selector
-active_source = render_source_selector()
 
 # 첫 화면
 def home():
-    st.markdown("**NER 검수 시작하기**")
-    st.markdown("**화이트 모드** 사용을 권장합니다.")
+    with st.container(border=True):
+        st.markdown("**NER 검수 시작하기**")
+        authenticate_reviewer()
+        st.markdown("**화이트 모드** 사용을 권장합니다.")
+
+    st.html("""
+        <style>
+        .st-key-home_user_guide .stMarkdown h1 { font-size: 1.375rem; }
+        .st-key-home_user_guide .stMarkdown h2 { font-size: 1.125rem; }
+        .st-key-home_user_guide .stMarkdown h3 { font-size: 1rem; }
+        .st-key-home_user_guide .stMarkdown :is(p, li, th, td) {
+            font-size: 0.9rem;
+            line-height: 1.55;
+        }
+        </style>
+    """)
+    with st.expander("사용 안내서", expanded=True, key="home_user_guide"):
+        guide_path = Path(__file__).with_name("USER_GUIDE.md")
+        st.markdown(guide_path.read_text(encoding="utf-8"), unsafe_allow_html=True)
     # st.divider()
     # st.markdown("")
     # st.markdown("**💡 검수 화면에 대한 설명입니다.**")
@@ -116,31 +138,30 @@ pages = [
 #---------------------------------------------------------------------------------------------------------
 def logout_reviewer():
     st.session_state.clear()
-    for key in ("reviewer", "reviewer_token"):
+    for key in (REVIEWER_QUERY_PARAM, REVIEWER_TOKEN_QUERY_PARAM):
         if key in st.query_params:
             del st.query_params[key]
     st.session_state["logout_requested"] = True
 
 
-# 왼쪽 사이드바 메뉴 구성
-navigation = st.navigation(pages, position="sidebar")
-if st.session_state.pop("logout_requested", False):
-    st.switch_page(pages[0])
-
-#---------------------------------------------------------------------------------------------------------
-# 사이드바 - 모든 화면의 공통 담당자 표시 및 로그아웃
-#---------------------------------------------------------------------------------------------------------
-account_area = st.sidebar.empty()
-if active_source != 'all_pass_ner_tagged_5' and navigation.title not in ('홈','검수현황','기사조회'):
-    st.info('리뷰데이터1차는 현재 검수현황·기사조회에서 원본과 룰 조회만 지원합니다. 다른 검수는 올패스데이터로 전환하세요.')
-else:
-    navigation.run()
-assignee = st.session_state.get("authenticated_assignee")
+# 사이드바 - 모든 화면의 공통 담당자 정보 및 데이터 버전
+assignee = get_authenticated_reviewer()
 if assignee:
-    with account_area.container():
+    with st.sidebar:
         name_col, logout_col = st.columns([3, 1], vertical_alignment="center")
         name_col.caption(f"담당자: {assignee}")
         logout_col.button(
             "로그아웃", key="reviewer_logout", type="tertiary",
             help="로그인 정보를 해제하고 홈으로 이동합니다.", on_click=logout_reviewer,
         )
+active_source = render_source_selector(assignee)
+
+# 왼쪽 사이드바 메뉴 구성
+navigation = st.navigation(pages, position="sidebar")
+if st.session_state.pop("logout_requested", False):
+    st.switch_page(pages[0])
+
+if active_source != 'all_pass_ner_tagged_5' and navigation.title not in ('홈','검수현황','기사조회'):
+    st.info('리뷰데이터1차는 검수현황과 기사조회에서 조회 전용으로 사용할 수 있습니다. 검수 작업은 올패스데이터에서 진행하세요.')
+else:
+    navigation.run()
