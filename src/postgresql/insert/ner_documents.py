@@ -12,10 +12,12 @@
 import json
 import argparse
 import pickle
+from datetime import datetime, timezone
 from pathlib import Path
 from psycopg.types.json import Jsonb
 from src.config import get_postgre_connect
 from src.data_processing.prepare.tagged_text import normalize_review_tags
+from src.postgresql.article_status import register_articles
 
 BASE_DIR = Path(__file__).resolve().parents[3]
 SCHEMA_PATH = BASE_DIR / "src/postgresql/schema/ner_documents.sql"
@@ -79,7 +81,7 @@ def make_document_rows(input_path, data_version=None):
     return rows
 
 # 적재
-def insert_ner_documents(input_path, data_version=None):
+def insert_ner_documents(input_path, data_version=None, *, track_status=False):
     rows = make_document_rows(input_path, data_version=data_version)
     if not rows:
         return 0
@@ -141,9 +143,14 @@ def insert_ner_documents(input_path, data_version=None):
 
     with get_postgre_connect() as connection:
         with connection.cursor() as cursor:
+            if track_status:
+                register_articles(connection, data_version, list({row[1] for row in rows}))
             cursor.executemany(insert_sql, rows)
             if cursor.rowcount != len(rows):
                 raise ValueError('다른 원본 버전의 동일 ID가 있습니다. 원본 복합키 전환 후 재적재하세요.')
+            if track_status:
+                register_articles(connection, data_version, list({row[1] for row in rows}),
+                                  added_at=datetime.now(timezone.utc))
 
     return len(rows)
 
@@ -152,6 +159,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("input_path")
     parser.add_argument("--data-version", required=True)
+    parser.add_argument("--track-status", action="store_true", help="상태 테이블 반영 후 기사 상태 기록")
     parser.add_argument("--create-table", action="store_true", help="테이블 생성")
     parser.add_argument("--reset-table", action="store_true", help="기존 테이블 삭제 후 재생성")
     args = parser.parse_args()
@@ -166,7 +174,7 @@ def main():
     elif args.create_table:
         create_table()
 
-    row_count = insert_ner_documents(args.input_path, data_version=args.data_version)
+    row_count = insert_ner_documents(args.input_path, data_version=args.data_version, track_status=args.track_status)
     print(f"ner_documents 적재 완료: {row_count}건")
 
 

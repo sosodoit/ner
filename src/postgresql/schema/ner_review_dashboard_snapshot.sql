@@ -5,6 +5,7 @@ CREATE TABLE IF NOT EXISTS public.ner_review_dashboard_refresh_log (
     finished_at TIMESTAMPTZ,
     status TEXT NOT NULL DEFAULT 'running',
     error_message TEXT,
+    source_data_version TEXT,
     CONSTRAINT ck_dashboard_refresh_status CHECK (status IN ('running', 'succeeded', 'failed')),
     CONSTRAINT ck_dashboard_refresh_finished CHECK (
         (status = 'running' AND finished_at IS NULL)
@@ -50,3 +51,11 @@ COMMENT ON COLUMN public.ner_review_dashboard_snapshot.source_as_of IS
     '원천 조회 스냅샷을 획득한 기준시각. 집계 완료시각과 구분.';
 COMMENT ON COLUMN public.ner_review_dashboard_snapshot.source_snapshot IS
     '집계에 사용한 PostgreSQL MVCC 스냅샷 식별자. 과거 원천 데이터 복원 기능은 아님.';
+
+-- 기존 실행 이력과 호환하는 버전별 진행 상태
+ALTER TABLE public.ner_review_dashboard_refresh_log
+    ADD COLUMN IF NOT EXISTS source_data_version TEXT;
+UPDATE public.ner_review_dashboard_refresh_log l
+SET source_data_version=s.verification->>'source_data_version'
+FROM public.ner_review_dashboard_snapshot s
+WHERE s.refresh_id=l.refresh_id AND l.source_data_version IS NULL;

@@ -5,11 +5,13 @@
 # ***************************************************
 import argparse
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 from psycopg.types.json import Jsonb
 
 from src.config import get_postgre_connect
+from src.postgresql.article_status import article_stage, refresh_article_status
 
 
 BASE_DIR = Path(__file__).resolve().parents[3]
@@ -140,7 +142,7 @@ def iter_rows(input_path, limit=None, offset=0):
                 break
 
 
-def insert_ner_llm_decision(input_path, limit=None, offset=0, chunk_size=1000):
+def insert_ner_llm_decision(input_path, limit=None, offset=0, chunk_size=1000, *, track_status=False):
     if chunk_size <= 0:
         raise ValueError("chunk_size는 1 이상이어야 합니다.")
 
@@ -187,7 +189,14 @@ def insert_ner_llm_decision(input_path, limit=None, offset=0, chunk_size=1000):
 
     total = 0
     batch = []
-    with get_postgre_connect() as connection:
+    articles = {}
+    if track_status:
+        for row in iter_rows(input_path, limit=limit, offset=offset):
+            articles.setdefault(row[2], set()).add(row[4])
+    with ExitStack() as stages, get_postgre_connect() as connection:
+        if track_status:
+            for version, ids in articles.items():
+                stages.enter_context(article_stage(version, 'decision', list(ids), enabled=True, preserve_failures=True))
         with connection.cursor() as cursor:
             for row in iter_rows(input_path, limit=limit, offset=offset):
                 batch.append(row)
@@ -198,6 +207,10 @@ def insert_ner_llm_decision(input_path, limit=None, offset=0, chunk_size=1000):
             if batch:
                 cursor.executemany(insert_sql, batch)
                 total += len(batch)
+            if track_status:
+                for version, ids in articles.items():
+                    refresh_article_status(connection, version, 'decision', list(ids))
+                    refresh_article_status(connection, version, 'response', list(ids))
 
     print(f"ner_llm_decision 적재 완료: {total}건")
     return total
@@ -209,6 +222,7 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--chunk-size", type=int, default=1000)
+    parser.add_argument("--track-status", action="store_true", help="상태 테이블 반영 후 기사 상태 기록")
     parser.add_argument("--create-table", action="store_true")
     parser.add_argument("--reset-table", action="store_true")
     args = parser.parse_args()
@@ -226,6 +240,7 @@ def main():
         limit=args.limit,
         offset=args.offset,
         chunk_size=args.chunk_size,
+        track_status=args.track_status,
     )
 
 

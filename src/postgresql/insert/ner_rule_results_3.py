@@ -7,6 +7,7 @@ import pandas as pd
 from psycopg import sql
 
 from src.config import get_postgre_connect
+from src.postgresql.article_status import article_stage, refresh_article_status
 
 
 BASE_DIR = Path(__file__).resolve().parents[3]
@@ -88,7 +89,7 @@ def _make_chunk_rows(rule_data, columns, data_version):
     ]
 
 
-def insert_ner_rule_results_3(input_csv, data_version, chunk_size=1000):
+def insert_ner_rule_results_3(input_csv, data_version, chunk_size=1000, *, track_status=False):
     input_csv = Path(input_csv)
     if not data_version:
         raise ValueError("data_version 인자가 필요합니다.")
@@ -103,8 +104,12 @@ def insert_ner_rule_results_3(input_csv, data_version, chunk_size=1000):
     columns = [_normalise_column(column) for column in source_columns]
     insert_sql = _make_insert_sql(columns)
     total = 0
+    doc_ids = set()
+    publisher = None
+    if track_status:
+        publisher = pd.read_csv(input_csv, encoding='utf-8-sig', nrows=1)['publisher'].iloc[0]
 
-    with get_postgre_connect() as connection:
+    with article_stage(data_version, 'rule', publisher=publisher, enabled=track_status, preserve_failures=True), get_postgre_connect() as connection:
         with connection.cursor() as cursor:
             for rule_data in pd.read_csv(
                 input_csv,
@@ -117,6 +122,13 @@ def insert_ner_rule_results_3(input_csv, data_version, chunk_size=1000):
                 if rows:
                     cursor.executemany(insert_sql, rows)
                     total += len(rows)
+                    if track_status:
+                        doc_ids.update(rule_data['doc_id'].astype(str))
+            if track_status and doc_ids:
+                ids = list(doc_ids)
+                refresh_article_status(connection, data_version, 'rule', ids)
+                refresh_article_status(connection, data_version, 'decision', ids)
+                refresh_article_status(connection, data_version, 'response', ids)
 
     print(f"{input_csv.name}: {total}건 처리")
 
@@ -131,6 +143,7 @@ def main():
     parser.add_argument("--create-table", action="store_true")
     parser.add_argument("--reset-table", action="store_true")
     parser.add_argument("--chunk-size", type=int, default=1000)
+    parser.add_argument("--track-status", action="store_true", help="상태 테이블 반영 후 기사 상태 기록")
     args = parser.parse_args()
 
     if args.create_table and args.reset_table:
@@ -146,6 +159,7 @@ def main():
         args.input_csv,
         data_version=args.data_version,
         chunk_size=args.chunk_size,
+        track_status=args.track_status,
     )
     print(f"ner_rule_results_3 적재 완료: {row_count}건")
 

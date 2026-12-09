@@ -5,11 +5,13 @@
 # ***************************************************
 import argparse
 from pathlib import Path
+from contextlib import ExitStack
 
 import numpy as np
 import pandas as pd
 
 from src.config import get_postgre_connect
+from src.postgresql.article_status import article_stage, refresh_article_status
 
 
 BASE_DIR = Path(__file__).resolve().parents[3]
@@ -137,7 +139,7 @@ def make_decision_df(input_path):
     return output.where(pd.notna(output), None)
 
 
-def insert_ner_decision_results(input_path, limit=None, offset=0, chunk_size=1000):
+def insert_ner_decision_results(input_path, limit=None, offset=0, chunk_size=1000, *, track_status=False):
     if chunk_size <= 0:
         raise ValueError("chunk_size는 1 이상이어야 합니다")
 
@@ -171,7 +173,10 @@ def insert_ner_decision_results(input_path, limit=None, offset=0, chunk_size=100
 
     total = 0
     rows = decision_df.itertuples(index=False, name=None)
-    with get_postgre_connect() as connection:
+    with ExitStack() as stages, get_postgre_connect() as connection:
+        if track_status:
+            for version, group in decision_df.groupby('data_version'):
+                stages.enter_context(article_stage(version, 'decision', list(group.doc_id.unique()), enabled=True, preserve_failures=True))
         with connection.cursor() as cursor:
             batch = []
             for row in rows:
@@ -183,6 +188,11 @@ def insert_ner_decision_results(input_path, limit=None, offset=0, chunk_size=100
             if batch:
                 cursor.executemany(insert_sql, batch)
                 total += len(batch)
+            if track_status:
+                for version, group in decision_df.groupby('data_version'):
+                    ids = list(group.doc_id.unique())
+                    refresh_article_status(connection, version, 'decision', ids)
+                    refresh_article_status(connection, version, 'response', ids)
 
     print(f"ner_decision_results 적재 완료: {total}건")
     return total
@@ -194,6 +204,7 @@ def main():
     parser.add_argument("--limit", type=int)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--chunk-size", type=int, default=1000)
+    parser.add_argument("--track-status", action="store_true", help="상태 테이블 반영 후 기사 상태 기록")
     parser.add_argument("--create-table", action="store_true")
     parser.add_argument("--reset-table", action="store_true")
     args = parser.parse_args()
@@ -211,6 +222,7 @@ def main():
         limit=args.limit,
         offset=args.offset,
         chunk_size=args.chunk_size,
+        track_status=args.track_status,
     )
 
 
