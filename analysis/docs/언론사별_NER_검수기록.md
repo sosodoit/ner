@@ -30,7 +30,7 @@
 
 추가 검수 테이블의 `is_modified` 552건을 보정했다. 계엄기사와 일괄처리의 상태는 유지했다. [반영 전 백업](outputs/ner_cleanup/20261130_120922_933406/before.json) · [DB 반영 결과](outputs/ner_cleanup/20261130_120922_933406/saved.json)
 
-실행 경로는 [정제 노트북](run_ner_cleanup.ipynb)의 ‘기존 검수대상’이다. 화면에서 휴먼검수 완료문 1,332건의 전체·완료 목록 접근과 기존·추가 검수문의 저장 후 재조회를 확인했다. 같은 기준으로 재실행한 추가 변경은 0건이다. [화면 검증](outputs/ner_cleanup/20261130_120922_933406/screen_verified.json) · [재실행 결과](outputs/ner_cleanup/20261130_121058_454879/preview.json)
+실행 경로는 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 ‘기존 검수대상’이다. 화면에서 휴먼검수 완료문 1,332건의 전체·완료 목록 접근과 기존·추가 검수문의 저장 후 재조회를 확인했다. 같은 기준으로 재실행한 추가 변경은 0건이다. [화면 검증](outputs/ner_cleanup/20261130_120922_933406/screen_verified.json) · [재실행 결과](outputs/ner_cleanup/20261130_121058_454879/preview.json)
 
 ## 스포츠투데이 · 2026-11-30
 
@@ -43,7 +43,7 @@
 
 **휴먼검수가 필요한 452문장**은 [문장별 최종 사유](outputs/ner_cleanup/sports_today_20261130_131027_651400/pending.json)에서 `method = LLM검수`, `status = 미완료`로 확인한다. 문장별 첫 사유를 기준으로 원본 개체 매칭 실패 219건, 리그 대회와 운영 조직 구분 70건, 기타 문맥·경계 판단 97건, 본문을 바꾸는 제안 41건, LLM 근거 부족 25건이다.
 
-[정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 경로로 반영했다. 특정 경기의 리그명을 조직으로 바꾸려는 과거 제안은 현행 EV 기준 5.3과 대조해 보류했다. 추가 검수 테이블의 수정 플래그 387건을 보정했고 계엄기사·일괄처리의 상태를 유지했다. [백업](outputs/ner_cleanup/sports_today_20261130_130843_303796/before.json) · [DB 반영 결과](outputs/ner_cleanup/sports_today_20261130_130843_303796/saved.json)
+[정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 경로로 반영했다. 특정 경기의 리그명을 조직으로 바꾸려는 과거 제안은 현행 EV 기준 5.3과 대조해 보류했다. 추가 검수 테이블의 수정 플래그 387건을 보정했고 계엄기사·일괄처리의 상태를 유지했다. [백업](outputs/ner_cleanup/sports_today_20261130_130843_303796/before.json) · [DB 반영 결과](outputs/ner_cleanup/sports_today_20261130_130843_303796/saved.json)
 
 재조회에서 8문장의 보류 사유를 동기화했다. 최종 재실행의 변경은 0건이다. 화면의 전체·완료 목록에서 휴먼검수 완료문 1,072건 전부에 접근할 수 있었다. 기존 검수의 편집·재조회와 추가 검수의 신규 저장·재조회를 시험하고 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/sports_today_20261130_130937_554898/before.json) · [화면 검증](outputs/ner_cleanup/sports_today_20261130_130937_554898/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/sports_today_20261130_131027_651400/preview.json)
 
@@ -58,7 +58,7 @@
 
 [휴먼검수 478문장의 개별 사유](outputs/ner_cleanup/gyeonggi_20261130_132541_690074/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에 있다. 대표 사유별로 원본 개체 매칭 실패 243건, 기타 문맥·경계 판단 141건, 본문 변경 제안 37건, LLM 근거 부족 31건, 행정 주체·장소·시설 등 개체 유형 확인 26건이다.
 
-[노트북](run_ner_cleanup.ipynb)의 기존 검수대상 경로에서 원문과 제안을 대조했다. 지역별 사전투표율의 지명과 준공 대상인 행정복지센터를 행정 조직으로 바꾸는 제안 등은 보류했다. 추가 검수 테이블의 수정 플래그 858건을 보정하고 계엄기사·일괄처리의 상태를 유지했다. [반영 전 백업](outputs/ner_cleanup/gyeonggi_20261130_132354_358901/before.json) · [DB 반영 결과](outputs/ner_cleanup/gyeonggi_20261130_132354_358901/saved.json)
+[노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 경로에서 원문과 제안을 대조했다. 지역별 사전투표율의 지명과 준공 대상인 행정복지센터를 행정 조직으로 바꾸는 제안 등은 보류했다. 추가 검수 테이블의 수정 플래그 858건을 보정하고 계엄기사·일괄처리의 상태를 유지했다. [반영 전 백업](outputs/ner_cleanup/gyeonggi_20261130_132354_358901/before.json) · [DB 반영 결과](outputs/ner_cleanup/gyeonggi_20261130_132354_358901/saved.json)
 
 보류 사유 1건을 동기화한 후 최종 재실행의 추가 변경은 0건이었다. 휴먼검수 완료문 1,606건 모두 전체·완료 목록에서 조회했다. 기존 검수의 편집과 추가 검수의 신규 저장·재조회를 시험하고 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/gyeonggi_20261130_132451_621012/before.json) · [화면 검증](outputs/ner_cleanup/gyeonggi_20261130_132451_621012/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/gyeonggi_20261130_132541_690074/preview.json)
 
@@ -73,7 +73,7 @@
 
 [휴먼검수가 필요한 768문장의 개별 사유](outputs/ner_cleanup/ilgan_today_20261130_133227_715872/pending.json)는 `method = LLM검수`, `status = 미완료`로 찾는다. 각 항목의 `key`에 기사·문장 ID가, `reasons`에 해당 사유가 있다. 첫 사유로 집계하면 원본 개체 매칭 실패 450건, 날짜 범위·개체 유형 등 문맥 판단 183건, 원문 본문을 바꾸는 제안 57건, 수정 경계·위치 또는 최종문과 제안의 충돌 40건, LLM 판정 부족 38건이다.
 
-[정제 노트북](run_ner_cleanup.ipynb)의 ‘기존 검수대상’ 경로로 반영했다. [준비 함수](src/ner_review/press_cleanup.py)에서 [후처리](src/ner_review/reapply_cleanup.py)를 적용하고 [실행 스크립트](temp/check_press_notebook.py)로 노트북 저장 셀을 실행했다. ‘GTX-B 노선’을 조직으로, ‘대법원 2부’의 대법원을 장소로 바꾸는 제안 등을 보류했다. 추가 검수 테이블의 `is_modified` 770건을 바로잡았다. 계엄기사와 일괄처리 상태 변경은 0건이다. [반영 전 백업](outputs/ner_cleanup/ilgan_today_20261130_133032_612189/before.json) · [DB 반영 결과](outputs/ner_cleanup/ilgan_today_20261130_133032_612189/saved.json)
+[정제 노트북](../../execution/run_ner_cleanup.ipynb)의 ‘기존 검수대상’ 경로로 반영했다. [준비 함수](src/ner_review/press_cleanup.py)에서 [후처리](src/ner_review/reapply_cleanup.py)를 적용하고 [실행 스크립트](temp/check_press_notebook.py)로 노트북 저장 셀을 실행했다. ‘GTX-B 노선’을 조직으로, ‘대법원 2부’의 대법원을 장소로 바꾸는 제안 등을 보류했다. 추가 검수 테이블의 `is_modified` 770건을 바로잡았다. 계엄기사와 일괄처리 상태 변경은 0건이다. [반영 전 백업](outputs/ner_cleanup/ilgan_today_20261130_133032_612189/before.json) · [DB 반영 결과](outputs/ner_cleanup/ilgan_today_20261130_133032_612189/saved.json)
 
 재조회에서 8문장의 보류 사유를 동기화했고 최종 재실행의 추가 변경은 0건이었다. 화면의 전체·완료 목록에서 휴먼검수 완료문 2,677건 전부에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재조회에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 동기화 전 백업](outputs/ner_cleanup/ilgan_today_20261130_133125_660362/before.json) · [화면 검증](outputs/ner_cleanup/ilgan_today_20261130_133125_660362/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/ilgan_today_20261130_133227_715872/preview.json)
 
@@ -88,7 +88,7 @@
 
 [휴먼검수 821문장의 개별 사유](outputs/ner_cleanup/chungcheong_20261130_135644_055548/pending.json)는 `method = LLM검수`, `status = 미완료`로 찾는다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 477건, 기간·개체 유형 등 문맥 판단 183건, 본문 변경 제안 79건, LLM 판정 부족 46건, 수정 위치·경계 또는 최종문과 제안의 충돌 36건이다.
 
-[공식 정제 함수](src/ner_review/press_cleanup.py)로 백업과 검수안을 생성하고 [실행 스크립트](temp/check_press_notebook.py)로 [노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 607건을 보정했다. 계엄기사·일괄처리 상태 변경은 0건이다. [백업](outputs/ner_cleanup/chungcheong_20261130_135442_010564/before.json) · [DB 반영 결과](outputs/ner_cleanup/chungcheong_20261130_135442_010564/saved.json)
+[공식 정제 함수](src/ner_review/press_cleanup.py)로 백업과 검수안을 생성하고 [실행 스크립트](temp/check_press_notebook.py)로 [노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 607건을 보정했다. 계엄기사·일괄처리 상태 변경은 0건이다. [백업](outputs/ner_cleanup/chungcheong_20261130_135442_010564/before.json) · [DB 반영 결과](outputs/ner_cleanup/chungcheong_20261130_135442_010564/saved.json)
 
 보류 사유 3건 동기화 후 재실행에서 추가 변경은 0건이었다. 전체·완료 목록에서 완료문 2,601건에 접근할 수 있었고 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/chungcheong_20261130_135552_015576/before.json) · [화면 검증](outputs/ner_cleanup/chungcheong_20261130_135552_015576/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/chungcheong_20261130_135644_055548/preview.json)
 
@@ -103,7 +103,7 @@
 
 [휴먼검수 846문장의 개별 사유](outputs/ner_cleanup/digital_times_20261130_141242_892887/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 첫 사유 기준으로 원본 개체 매칭 실패 357건, 개체 유형·범위 등 문맥 판단 242건, 원문 본문 변경 제안 124건, LLM 판정 부족 94건, 수정 경계·위치 또는 최종문과 제안의 충돌 29건이다.
 
-‘S&P 500 지수’를 조직으로, 협상 문맥의 ‘우크라이나 측’을 장소로 바꾸는 제안 등을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업과 검수안을 생성한 후 [실행 스크립트](temp/check_press_notebook.py)로 [노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 `is_modified`를 1,928건 보정했다. 계엄기사·일괄처리 상태 변경은 0건이다. [백업](outputs/ner_cleanup/digital_times_20261130_141017_404037/before.json) · [DB 반영 결과](outputs/ner_cleanup/digital_times_20261130_141017_404037/saved.json)
+‘S&P 500 지수’를 조직으로, 협상 문맥의 ‘우크라이나 측’을 장소로 바꾸는 제안 등을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업과 검수안을 생성한 후 [실행 스크립트](temp/check_press_notebook.py)로 [노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 `is_modified`를 1,928건 보정했다. 계엄기사·일괄처리 상태 변경은 0건이다. [백업](outputs/ner_cleanup/digital_times_20261130_141017_404037/before.json) · [DB 반영 결과](outputs/ner_cleanup/digital_times_20261130_141017_404037/saved.json)
 
 보류 사유 9건을 동기화한 뒤 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 3,593건에 접근할 수 있었다. 기존 검수문과 신규 추가 검수문의 편집·저장·재조회 및 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/digital_times_20261130_141130_412076/before.json) · [화면 검증](outputs/ner_cleanup/digital_times_20261130_141130_412076/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/digital_times_20261130_141242_892887/preview.json)
 
@@ -118,7 +118,7 @@
 
 [휴먼검수 1,023문장의 개별 사유](outputs/ner_cleanup/sports_kh_20261130_143259_526565/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 첫 사유별로 원본 개체 매칭 실패 489건, 리그·대회와 운영 조직 구분 115건, 기타 유형·범위 등 문맥 판단 194건, 원문 본문 변경 제안 98건, LLM 판정 부족 80건, 수정 위치·경계 또는 최종문과 제안의 충돌 47건이다.
 
-구단을 연고지로, 방송 프로그램을 행사로 바꾸는 제안과 ‘전 세계’의 ‘전’을 앞 날짜에 붙이는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 869건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [반영 전 백업](outputs/ner_cleanup/sports_kh_20261130_142956_683539/before.json) · [DB 결과](outputs/ner_cleanup/sports_kh_20261130_142956_683539/saved.json)
+구단을 연고지로, 방송 프로그램을 행사로 바꾸는 제안과 ‘전 세계’의 ‘전’을 앞 날짜에 붙이는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 869건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [반영 전 백업](outputs/ner_cleanup/sports_kh_20261130_142956_683539/before.json) · [DB 결과](outputs/ner_cleanup/sports_kh_20261130_142956_683539/saved.json)
 
 보류 사유 33건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 3,094건 모두에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/sports_kh_20261130_143051_630729/before.json) · [화면 검증](outputs/ner_cleanup/sports_kh_20261130_143051_630729/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/sports_kh_20261130_143259_526565/preview.json)
 
@@ -133,7 +133,7 @@
 
 휴먼검수 4,281문장을 새로 완료하고 기존 완료문 14건은 재검수가 필요해 미완료로 전환했다. [휴먼검수 1,213문장의 개별 사유](outputs/ner_cleanup/kyunghyang_20261130_145644_732702/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 첫 사유별로 원본 개체 매칭 실패 480건, 기타 개체 유형·범위 등 문맥 판단 228건, 원문 본문 변경 제안 173건, 한 글자 인명 확인 121건, 수정 위치·경계 또는 최종문과 제안의 충돌 121건, LLM 판정 부족 90건이다.
 
-광복절을 행사로, 첫차 시각을 설명하는 지하철 노선을 조직으로 바꾸는 제안 등을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 3,234건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [반영 전 백업](outputs/ner_cleanup/kyunghyang_20261130_145251_117259/before.json) · [DB 결과](outputs/ner_cleanup/kyunghyang_20261130_145251_117259/saved.json)
+광복절을 행사로, 첫차 시각을 설명하는 지하철 노선을 조직으로 바꾸는 제안 등을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 3,234건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [반영 전 백업](outputs/ner_cleanup/kyunghyang_20261130_145251_117259/before.json) · [DB 결과](outputs/ner_cleanup/kyunghyang_20261130_145251_117259/saved.json)
 
 보류 사유 19건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 4,301건 모두에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/kyunghyang_20261130_145514_987453/before.json) · [화면 검증](outputs/ner_cleanup/kyunghyang_20261130_145514_987453/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/kyunghyang_20261130_145644_732702/preview.json)
 
@@ -148,7 +148,7 @@
 
 [휴먼검수 1,618문장의 개별 사유](outputs/ner_cleanup/busan_20261130_151354_726629/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 628건, 날짜 뒤 표현을 같은 날짜·기간에 포함할지 확인 386건, 기타 유형·범위 등 문맥 판단 191건, 원문 본문 변경 제안 185건, 수정 위치·경계 또는 최종문과 제안의 충돌 108건, LLM 판정 부족 96건, 한 글자 인명 확인 24건이다.
 
-‘하루 휴관’, ‘이날 간담회에서’ 전체를 날짜로 묶는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. ‘7년 이내’, ‘1년 정도’, ‘2025년 을사년’은 날짜·기간 기준에 허용했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 1,312건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/busan_20261130_151004_331834/before.json) · [DB 결과](outputs/ner_cleanup/busan_20261130_151004_331834/saved.json)
+‘하루 휴관’, ‘이날 간담회에서’ 전체를 날짜로 묶는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. ‘7년 이내’, ‘1년 정도’, ‘2025년 을사년’은 날짜·기간 기준에 허용했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 1,312건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/busan_20261130_151004_331834/before.json) · [DB 결과](outputs/ner_cleanup/busan_20261130_151004_331834/saved.json)
 
 보류 사유 22건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 3,780건 모두에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/busan_20261130_151237_932081/before.json) · [화면 검증](outputs/ner_cleanup/busan_20261130_151237_932081/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/busan_20261130_151354_726629/preview.json)
 
@@ -163,7 +163,7 @@
 
 [휴먼검수 1,369문장의 개별 사유](outputs/ner_cleanup/mydaily_20261130_153629_084363/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 문장마다 첫 사유로 집계하면 원본 개체 매칭 실패 609건, 날짜 범위 확인 179건, 리그·대회와 운영 조직 구분 123건, 기간 태그 삭제 타당성 확인 120건, 기타 개체 유형·문맥 판단 111건, 원문 본문 변경 제안 98건, LLM 판정 부족 82건, 수정 위치·경계 또는 최종문과 제안의 충돌 32건, 한 글자 인명 확인 15건이다.
 
-‘FA컵 6회 우승’의 대회명을 조직으로, ‘2024시즌 후’의 시즌을 행사로 바꾸는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. ‘작년 후반기’와 ‘올해 전반기’는 기간 표현으로 허용했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 879건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/mydaily_20261130_153322_062425/before.json) · [DB 결과](outputs/ner_cleanup/mydaily_20261130_153322_062425/saved.json)
+‘FA컵 6회 우승’의 대회명을 조직으로, ‘2024시즌 후’의 시즌을 행사로 바꾸는 제안을 보류하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. ‘작년 후반기’와 ‘올해 전반기’는 기간 표현으로 허용했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 879건을 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/mydaily_20261130_153322_062425/before.json) · [DB 결과](outputs/ner_cleanup/mydaily_20261130_153322_062425/saved.json)
 
 보류 사유 8건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 3,460건 모두에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/mydaily_20261130_153424_463475/before.json) · [화면 검증](outputs/ner_cleanup/mydaily_20261130_153424_463475/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/mydaily_20261130_153629_084363/preview.json)
 
@@ -178,7 +178,7 @@
 
 [휴먼검수 1,973문장의 개별 사유](outputs/ner_cleanup/seoul_20261130_154647_641620/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 654건, 날짜 범위 확인 517건, 기타 개체 유형·문맥 판단 326건, 원문 본문 변경 제안 191건, 수정 위치·경계 또는 최종문과 제안의 충돌 119건, LLM 판정 부족 91건, 한 글자 인명 확인 75건이다.
 
-‘광복절 노래’를 날짜로, ‘21대 국회’를 장소로 바꾸는 제안을 보류하고 날짜 뒤 ‘전’과 직함의 경계를 확인하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 2,143건을 보정했다. 기존 검수대상 안에서 141건, 밖에서 2,002건이었고, 대상 밖에서는 플래그만 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/seoul_20261130_154333_475327/before.json) · [DB 결과](outputs/ner_cleanup/seoul_20261130_154333_475327/saved.json)
+‘광복절 노래’를 날짜로, ‘21대 국회’를 장소로 바꾸는 제안을 보류하고 날짜 뒤 ‘전’과 직함의 경계를 확인하도록 [공식 후처리](src/ner_review/reapply_cleanup.py)를 보완했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그 2,143건을 보정했다. 기존 검수대상 안에서 141건, 밖에서 2,002건이었고, 대상 밖에서는 플래그만 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/seoul_20261130_154333_475327/before.json) · [DB 결과](outputs/ner_cleanup/seoul_20261130_154333_475327/saved.json)
 
 보류 사유 36건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 4,670건 모두에 접근할 수 있었다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/seoul_20261130_154530_134652/before.json) · [화면 검증](outputs/ner_cleanup/seoul_20261130_154530_134652/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/seoul_20261130_154647_641620/preview.json)
 
@@ -193,7 +193,7 @@
 
 [휴먼검수 2,094문장의 개별 사유](outputs/ner_cleanup/segye_20261130_161219_120035/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 765건, 날짜 범위·날짜 안의 수량 확인 515건, 기타 개체 유형·문맥 판단 295건, 원문 본문 변경 제안 214건, 수정 위치·경계 또는 최종문과 제안의 충돌 131건, LLM 판정 부족 100건, 한 글자 인명 확인 74건이다.
 
-[공식 후처리](src/ner_review/reapply_cleanup.py)에서 금액·인원과 날짜, 선거 사건과 선거일을 구분했다. ‘지난 19일부터’는 신청 시작일, ‘1968년생부터 1979년생까지’는 대상자의 출생연도 범위로 각각 보존했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 286건, 대상 밖 2,592건으로 총 2,878건 보정했다. 대상 밖 ‘5000만 원’ 사례는 기존 일괄처리 행으로 표시 플래그만 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/segye_20261130_155810_852398/before.json) · [DB 결과](outputs/ner_cleanup/segye_20261130_155810_852398/saved.json)
+[공식 후처리](src/ner_review/reapply_cleanup.py)에서 금액·인원과 날짜, 선거 사건과 선거일을 구분했다. ‘지난 19일부터’는 신청 시작일, ‘1968년생부터 1979년생까지’는 대상자의 출생연도 범위로 각각 보존했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 286건, 대상 밖 2,592건으로 총 2,878건 보정했다. 대상 밖 ‘5000만 원’ 사례는 기존 일괄처리 행으로 표시 플래그만 보정했다. 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/segye_20261130_155810_852398/before.json) · [DB 결과](outputs/ner_cleanup/segye_20261130_155810_852398/saved.json)
 
 보류 사유 30건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. [화면 목록 조회](src/ner_review_app/modules/review_targets.py)에 자동 완료 이력을 반영하고 전체·완료 목록에서 휴먼검수 완료문 4,797건 모두에 접근할 수 있음을 확인했다. 기존 검수문 편집과 추가 검수문 신규 저장 후 재열기에서 수정문과 세 상태 표시를 확인하고 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/segye_20261130_161044_115197/before.json) · [화면 검증](outputs/ner_cleanup/segye_20261130_161044_115197/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/segye_20261130_161219_120035/preview.json)
 
@@ -208,7 +208,7 @@
 
 [휴먼검수 2,128문장의 개별 사유](outputs/ner_cleanup/nocut_20261130_162218_825488/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 774건, 기타 개체 유형·문맥 판단 412건, 날짜·기간 범위 확인 409건, 원문 본문 변경 제안 199건, 수정 위치·경계 또는 최종문과 제안의 충돌 155건, LLM 판정 부족 126건, 한 글자 인명 확인 53건이다.
 
-[공식 후처리](src/ner_review/reapply_cleanup.py)에서 비행 예정인 ‘누리호’를 조직으로, 유권자가 참여하는 ‘대통령선거’를 날짜로 바꾸거나 ‘이틀 연속’ 전체를 기간으로 태깅하는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 185건, 대상 밖 2,443건으로 총 2,628건 보정했다. 대상 밖에서는 플래그만 보정했고 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/nocut_20261130_161925_587327/before.json) · [DB 결과](outputs/ner_cleanup/nocut_20261130_161925_587327/saved.json)
+[공식 후처리](src/ner_review/reapply_cleanup.py)에서 비행 예정인 ‘누리호’를 조직으로, 유권자가 참여하는 ‘대통령선거’를 날짜로 바꾸거나 ‘이틀 연속’ 전체를 기간으로 태깅하는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 185건, 대상 밖 2,443건으로 총 2,628건 보정했다. 대상 밖에서는 플래그만 보정했고 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/nocut_20261130_161925_587327/before.json) · [DB 결과](outputs/ner_cleanup/nocut_20261130_161925_587327/saved.json)
 
 보류 사유 25건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 전체·완료 목록에서 휴먼검수 완료문 5,427건 모두에 접근할 수 있었다. 기존 검수문과 신규 추가 검수문을 저장하고 다시 열어 수정문과 세 상태 표시를 확인한 뒤 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/nocut_20261130_162059_512824/before.json) · [화면 검증](outputs/ner_cleanup/nocut_20261130_162059_512824/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/nocut_20261130_162218_825488/preview.json)
 
@@ -223,7 +223,7 @@
 
 휴먼검수 6,892문장을 새로 완료했다. 기존 완료문 1건은 ‘1년 만기’의 날짜 경계를 확인하기 위해 미완료로 전환했다. [휴먼검수 1,883문장의 개별 사유](outputs/ner_cleanup/etoday_20261130_163038_107233/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key`와 `reasons`에서 확인한다. 첫 사유 기준으로 원본 개체 매칭 실패 625건, 기타 개체 유형·문맥 판단 318건, 날짜·기간 범위 확인 299건, LLM 판정 부족 233건, 원문 본문 변경 제안 210건, 수정 위치·경계 또는 최종문과 제안의 충돌 120건, 한 글자 인명 확인 78건이다.
 
-[공식 후처리](src/ner_review/reapply_cleanup.py)에서 순매도 대상인 ‘삼성전자우’와 만기가 도래하는 ‘태아적금’을 조직으로 바꾸는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 114건, 대상 밖 2,338건으로 총 2,452건 보정했다. 대상 밖에서는 플래그만 보정했고 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/etoday_20261130_162613_949492/before.json) · [DB 결과](outputs/ner_cleanup/etoday_20261130_162613_949492/saved.json)
+[공식 후처리](src/ner_review/reapply_cleanup.py)에서 순매도 대상인 ‘삼성전자우’와 만기가 도래하는 ‘태아적금’을 조직으로 바꾸는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀을 실행했다. 추가 검수 테이블의 수정 플래그를 대상 안 114건, 대상 밖 2,338건으로 총 2,452건 보정했다. 대상 밖에서는 플래그만 보정했고 계엄기사와 일괄처리의 상태 변경은 0건이었다. [백업](outputs/ner_cleanup/etoday_20261130_162613_949492/before.json) · [DB 결과](outputs/ner_cleanup/etoday_20261130_162613_949492/saved.json)
 
 [화면 조회 조건](src/ner_review_app/modules/review_targets.py)을 수정해 자동정제에서 보류 사유가 기록된 문장이 담당자의 목록에 표시되게 했다. 휴먼검수 완료문 6,896건은 전체·완료 목록에서, 미완료문 1,883건은 전체·미완료 목록에서 모두 조회됐다. 기존·추가 검수문의 저장·재열기와 세 상태 표시를 확인한 뒤 시험 편집을 롤백했다. 보류 사유 23건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. [사유 변경 전 백업](outputs/ner_cleanup/etoday_20261130_162752_089784/before.json) · [화면 검증](outputs/ner_cleanup/etoday_20261130_162752_089784/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/etoday_20261130_163038_107233/preview.json)
 
@@ -240,7 +240,7 @@
 
 [휴먼검수 2,631문장의 개별 사유](outputs/ner_cleanup/newspim_20261130_163937_844715/pending.json)는 `method = LLM검수`, `status = 미완료`인 항목의 `key` 마지막 값(문장 ID)과 `reasons`에서 확인한다. 첫 사유 기준으로 원본 개체 매칭 실패 814건, 기타 개체 유형·문맥 판단 658건, 날짜·기간 범위 확인 390건, 원문 본문 변경 제안 312건, LLM 판정 부족 201건, 수정 위치·경계 또는 최종문과 제안의 충돌 183건, 한 글자 인명 확인 73건이다.
 
-[공식 후처리](src/ner_review/reapply_cleanup.py)에서 거래되는 ‘WLFI 토큰’을 조직으로, ‘니프티50 지수’를 행사로 바꾸는 제안과 ‘2027년 전 구간’의 ‘전’을 연도에 포함하는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업 후 [실행 스크립트](temp/check_press_notebook.py)에서 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀(`cleanup-17`)을 실행했다. 추가 검수 테이블에서 기존 `is_modified` 오류 3,367건(대상 안 117건, 대상 밖 3,250건)을 보정했다. 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/newspim_20261130_163527_299555/before.json) · [DB 반영 결과](outputs/ner_cleanup/newspim_20261130_163527_299555/saved.json)
+[공식 후처리](src/ner_review/reapply_cleanup.py)에서 거래되는 ‘WLFI 토큰’을 조직으로, ‘니프티50 지수’를 행사로 바꾸는 제안과 ‘2027년 전 구간’의 ‘전’을 연도에 포함하는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업 후 [실행 스크립트](temp/check_press_notebook.py)에서 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀(`cleanup-17`)을 실행했다. 추가 검수 테이블에서 기존 `is_modified` 오류 3,367건(대상 안 117건, 대상 밖 3,250건)을 보정했다. 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/newspim_20261130_163527_299555/before.json) · [DB 반영 결과](outputs/ner_cleanup/newspim_20261130_163527_299555/saved.json)
 
 보류 사유 9건을 동기화한 뒤 최종 재실행에서 추가 변경 0건을 확인했다. 휴먼검수 완료문 8,697건 전부를 전체·완료 목록에서, 미완료문 2,631건 전부를 전체·미완료 목록에서 조회했다. 기존·추가 검수문을 저장하고 다시 열어 편집 내용과 세 상태 표시를 확인했으며 시험 편집은 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/newspim_20261130_163746_042195/before.json) · [화면 검증](outputs/ner_cleanup/newspim_20261130_163746_042195/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/newspim_20261130_163937_844715/preview.json)
 
@@ -260,7 +260,7 @@
 
 [공식 후처리](src/ner_review/reapply_cleanup.py)에서 ‘3월 산업활동동향’ 보고서를 행사로, ‘네이버플러스 멤버십’ 구독 서비스를 조직으로, ‘대미 투자’의 ‘대미’를 날짜로 바꾸는 제안을 보류했다. 추가 검수 테이블의 잘못된 `is_modified`는 5,446건으로, 기존 대상 안 264건과 대상 밖 5,182건이었다. 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/edaily_20261130_164514_084762/before.json) · [DB 반영 결과](outputs/ner_cleanup/edaily_20261130_164514_084762/saved.json)
 
-[준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 보류 사유 60건을 동기화한 후 재실행의 추가 변경은 0건이었다. 완료문 11,273건은 전체·완료 목록에서, 미완료문 3,265건은 전체·미완료 목록에서 모두 조회됐다. 기존 검수문과 시험용 신규 추가 검수문을 저장하고 다시 열어 편집 내용과 세 상태 표시를 확인했으며 시험 편집은 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/edaily_20261130_164725_461378/before.json) · [화면 검증](outputs/ner_cleanup/edaily_20261130_164725_461378/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/edaily_20261130_164953_603266/preview.json)
+[준비 함수](src/ner_review/press_cleanup.py)로 백업한 뒤 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 보류 사유 60건을 동기화한 후 재실행의 추가 변경은 0건이었다. 완료문 11,273건은 전체·완료 목록에서, 미완료문 3,265건은 전체·미완료 목록에서 모두 조회됐다. 기존 검수문과 시험용 신규 추가 검수문을 저장하고 다시 열어 편집 내용과 세 상태 표시를 확인했으며 시험 편집은 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/edaily_20261130_164725_461378/before.json) · [화면 검증](outputs/ner_cleanup/edaily_20261130_164725_461378/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/edaily_20261130_164953_603266/preview.json)
 
 
 ## 뉴시스 · 2026-11-30
@@ -276,7 +276,7 @@
 
 [휴먼검수 3,727문장의 현재 검수문과 개별 사유](outputs/ner_cleanup/newsis_20261130_165729_093478/휴먼검수_문장별_사유.json)에 기사 ID, 문장 ID, 저장 테이블, 현재 검수문과 모든 미완료 사유를 담았다. 각 문장의 DB 저장 사유와 대조했다. 첫 사유 기준으로 원본 개체 매칭 실패 1,202건, 날짜·시점·기간 판단 1,128건, 수정 위치·경계 또는 최종문과 제안의 충돌 418건, 원문 본문 변경 제안 412건, LLM 판정 부족 266건, 기타 개체 유형·문맥 판단 202건, 한 글자 인명 확인 99건이다.
 
-[공식 후처리](src/ner_review/reapply_cleanup.py)에서 ‘2분기 GDP 증가율’ 전체를 날짜로 묶거나 부산에서 개최 예정인 전시회 ‘MADEX’를 조직으로 바꾸는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업 후 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 기존 `is_modified` 오류 5,122건은 모두 추가 검수 테이블에서 보정했다. 기존 대상 안 232건, 대상 밖 4,890건이며 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/newsis_20261130_165531_050622/before.json) · [DB 반영 결과](outputs/ner_cleanup/newsis_20261130_165531_050622/saved.json)
+[공식 후처리](src/ner_review/reapply_cleanup.py)에서 ‘2분기 GDP 증가율’ 전체를 날짜로 묶거나 부산에서 개최 예정인 전시회 ‘MADEX’를 조직으로 바꾸는 제안을 보류했다. [준비 함수](src/ner_review/press_cleanup.py)로 백업 후 [실행 스크립트](temp/check_press_notebook.py)로 [정제 노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 기존 `is_modified` 오류 5,122건은 모두 추가 검수 테이블에서 보정했다. 기존 대상 안 232건, 대상 밖 4,890건이며 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/newsis_20261130_165531_050622/before.json) · [DB 반영 결과](outputs/ner_cleanup/newsis_20261130_165531_050622/saved.json)
 
 보류 사유 40건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 휴먼검수 완료문 13,249건은 전체·완료 목록에서, 미완료문 3,727건은 전체·미완료 목록에서 모두 조회됐다. 기존 검수문과 시험용 신규 추가 검수문을 저장하고 다시 열어 편집 내용과 세 상태 표시를 확인한 뒤 시험 편집을 롤백했다. [사유 변경 전 백업](outputs/ner_cleanup/newsis_20261130_165729_093478/before.json) · [화면 검증](outputs/ner_cleanup/newsis_20261130_165729_093478/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/newsis_20261130_165943_668902/preview.json)
 
@@ -294,7 +294,7 @@
 
 [휴먼검수 4,648문장의 검수문과 개별 사유](outputs/ner_cleanup/news1_20261130_195811_585374/휴먼검수_문장별_사유.json)에 기사 ID, 문장 ID, 저장 테이블, 현재 검수문과 모든 보류 사유를 기록했다. 문장별 첫 사유 기준으로 원본 개체 매칭 실패 1,505건, 날짜·시점·기간 판단 1,428건, 원문 본문 변경 또는 불일치 510건, 수정 위치·경계·제안 충돌 473건, LLM 판정 부족 305건, 기타 개체 유형·문맥 판단 226건, 한 글자 인명 확인 201건이다. ‘미국에서 열리는’의 개최지를 날짜로, ‘FA컵 32강 진출’의 대회명을 조직으로 바꾸는 제안을 보류했다. ‘공직선거법’은 기존 법률명 제외 규칙을 적용하고 날짜로 바꾸자는 LLM 제안의 충돌 사유를 남겼다.
 
-[준비 함수](src/ner_review/press_cleanup.py)에서 `include_news1=True`로 백업·검수안을 생성하고, [실행 스크립트](temp/check_press_notebook.py)로 [노트북](run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 노트북에서 재현할 때는 첫 셀의 `REVIEW_PRESS = ["뉴스1"]`, `INCLUDE_NEWS1 = True`를 사용한다. 잘못된 `is_modified` 8,204건은 모두 추가 검수 테이블에서 보정했다. 기존 대상 안 473건, 대상 밖 7,731건이며 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/news1_20261130_195509_734808/before.json) · [DB 반영 결과](outputs/ner_cleanup/news1_20261130_195509_734808/saved.json)
+[준비 함수](src/ner_review/press_cleanup.py)에서 `include_news1=True`로 백업·검수안을 생성하고, [실행 스크립트](temp/check_press_notebook.py)로 [노트북](../../execution/run_ner_cleanup.ipynb)의 기존 검수대상 저장 셀 `cleanup-17`을 실행했다. 노트북에서 재현할 때는 첫 셀의 `REVIEW_PRESS = ["뉴스1"]`, `INCLUDE_NEWS1 = True`를 사용한다. 잘못된 `is_modified` 8,204건은 모두 추가 검수 테이블에서 보정했다. 기존 대상 안 473건, 대상 밖 7,731건이며 대상 밖에서는 플래그만 보정했다. [반영 전 백업](outputs/ner_cleanup/news1_20261130_195509_734808/before.json) · [DB 반영 결과](outputs/ner_cleanup/news1_20261130_195509_734808/saved.json)
 
 보류 사유 54건을 동기화한 뒤 최종 재실행의 추가 변경은 0건이었다. 휴먼검수 완료문 17,471건은 전체·완료 목록에서, 미완료문 4,648건은 전체·미완료 목록에서 모두 조회됐다. 기존 검수문과 시험용 신규 추가 검수문을 저장하고 다시 열어 편집 내용과 수정완료·이상없음·미완료 표시를 확인한 뒤 시험 편집을 롤백했다. [보류 사유 변경 전 백업](outputs/ner_cleanup/news1_20261130_195811_585374/before.json) · [화면 검증](outputs/ner_cleanup/news1_20261130_195811_585374/screen_verified.json) · [최종 재실행](outputs/ner_cleanup/news1_20261130_200043_205189/preview.json)
 

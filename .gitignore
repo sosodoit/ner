@@ -14,6 +14,7 @@ analysis/
 tests/
 run_response_2_temp.ipynb
 .codex-attachments
+docs/
 
 ### Python ###
 # Byte-compiled / optimized / DLL files
@@ -188,3 +189,11 @@ poetry.toml
 pyrightconfig.json
 
 # End of https://www.toptal.com/developers/gitignore/api/python
+
+# 루트에서 옮긴 과거 노트북은 보존하고 나머지 임시 파일은 제외합니다.
+# !temp/
+# temp/*
+# !temp/legacy/
+# temp/legacy/*
+# !temp/legacy/*.ipynb
+# !temp/legacy/README.md

@@ -19,32 +19,32 @@
 1. 원문 적재
 - 언론사별 태깅 JSON에서 문장 원문, 기사·문장 ID, 기사 내 순서를 저장한다.
 - `ner_documents`
-- [run_dbinsert](run_dbinsert.ipynb)의 **1. ner_documents**
+- [run_dbinsert](../../execution/run_dbinsert.ipynb)의 **1. ner_documents**
 
 2. 룰 검출·전처리
 - 같은 JSON에 문장·개체 규칙을 적용한다. 언론사별 후보 CSV를 만든 뒤 오탐 조건을 걸러 검수 후보를 좁힌다.
 - `ner_rule_results_2`에 룰 결과, `ner_rule_results_3`에 후처리한 후보 저장
-- [run_rule_pipeline_2](run_rule_pipeline_2.ipynb) → [run_rule_pipeline_3](run_rule_pipeline_3.ipynb)의 **후처리 대상** → [run_dbinsert](run_dbinsert.ipynb)의 **2-1·2-2**
+- [run_rule_pipeline_2](../../execution/run_rule_pipeline_2.ipynb) → [run_rule_pipeline_3](../../execution/run_rule_pipeline_3.ipynb)의 **후처리 대상** → [run_dbinsert](../../execution/run_dbinsert.ipynb)의 **2-1·2-2**
 
 3. 검수대상
 - 후처리한 후보를 문장 단위로 등록하고 검수 방법을 일괄처리·LLM검수·휴먼검수로 나눈다. 초기 상태는 `미완료`다.
 - `ner_rule_results_3` → `ner_human_review`
-- [run_rule_pipeline_3](run_rule_pipeline_3.ipynb)의 **검수 관리 테이블 적재**
+- [run_rule_pipeline_3](../../execution/run_rule_pipeline_3.ipynb)의 **검수 관리 테이블 적재**
 
 4. Decision
 - LLM검수 대상의 원문과 룰 근거를 보고 태깅·병합 오류 가능성을 판정한다. `review_candidate = true`인 문장이 Response 대상이다.
 - `ner_human_review` + `ner_rule_results_3` → `ner_decision_results`
-- [run_decision_2](run_decision_2.ipynb) → [run_dbinsert](run_dbinsert.ipynb)의 **3-2**
+- [run_decision_2](../../execution/run_decision_2.ipynb) → [run_dbinsert](../../execution/run_dbinsert.ipynb)의 **3-2**
 
 5. Response
 - 후보가 있는 기사의 전체 문장을 복원해 LLM에 전달한다. 결과에는 개체별 오류 유형, 수정 제안, 검수 필요 여부가 담긴다.
 - `ner_decision_results` + `ner_documents` + 룰 근거용 `ner_rule_results` → 실행 이력 `ner_runs`, 판정 결과 `ner_reviews`
-- [run_response_2](run_response_2.ipynb) → [run_dbinsert](run_dbinsert.ipynb)의 **4. Response 결과 적재**
+- [run_response_2](../../execution/run_response_2.ipynb) → [run_dbinsert](../../execution/run_dbinsert.ipynb)의 **4. Response 결과 적재**
 
 6. 자동 정제·휴먼 검수
 - 아래 두 경우로 나눠 정제한다. 기존 검수대상 중 남은 건은 화면에서 `미완료`로 조회해 수정하고 `완료`로 저장한다.
 - `ner_human_review_add`, `ner_human_review`
-- [run_ner_cleanup](run_ner_cleanup.ipynb) → [NER 검수화면](src/ner_review_app/pages/1_ner.py) |
+- [run_ner_cleanup](../../execution/run_ner_cleanup.ipynb) → [NER 검수화면](src/ner_review_app/pages/1_ner.py) |
 
 ##### 재검증 후 자동수정
 
@@ -57,4 +57,4 @@
 
 **현재 t8 회차**에서 남은 언론사는 뉴스1·뉴시스·이데일리다. 5단계에서 `CURRENT_PRESS`를 한 곳씩 지정한다. 각 실행이 끝나면 적재 노트북의 `run_dir`에 해당 t8 결과 폴더의 실제 경로를 넣는다.
 
-검수가 끝난 뒤에는 [run_ner_table](run_ner_table.ipynb)에서 최종 문장 기준 개체명별 출현 빈도(`ner_entity_frequency`)와 기사·문장별 위치(`ner_entity_location`)를 집계한다.
+검수가 끝난 뒤에는 [run_ner_table](../../execution/run_ner_table.ipynb)에서 최종 문장 기준 개체명별 출현 빈도(`ner_entity_frequency`)와 기사·문장별 위치(`ner_entity_location`)를 집계한다.
