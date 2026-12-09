@@ -1,0 +1,103 @@
+--- a/src/ner_review_app/app.py
++++ b/src/ner_review_app/app.py
+@@ -180,7 +180,15 @@
+ if st.session_state.pop("logout_requested", False):
+     st.switch_page(pages[0])
+ 
+-if active_source != 'all_pass_ner_tagged_5' and navigation.title in ('휴먼검수','계엄기사','자동검수'):
++quality_mode = False
++if navigation.title == '자동검수':
++    reviewer = authenticate_reviewer()
++    quality_mode = st.sidebar.radio('자동검수 구분', ['일반검수', '품질검증'],
++                                    key='validation_quality_mode', horizontal=True) == '품질검증'
++if quality_mode:
++    from execution.quality_screen import render_quality
++    render_quality(reviewer)
++elif active_source != 'all_pass_ner_tagged_5' and navigation.title in ('휴먼검수','계엄기사','자동검수'):
+     import runpy
+     runpy.run_path(str(Path(__file__).parent / 'pages/review_data.py'), init_globals={
+         'REVIEW_WORK_METHOD': {'휴먼검수':'LLM검수','계엄기사':'휴먼검수','자동검수':'일괄처리'}[navigation.title],
+--- a/src/ner_review_app/modules/review_work.py
++++ b/src/ner_review_app/modules/review_work.py
+@@ -76,6 +76,9 @@
+     with get_review_read_connection() as connection:
+         connection.execute("SET LOCAL statement_timeout='30s'")
+         return connection.execute(scope + f'''SELECT w.*,
++            (SELECT jsonb_agg(to_jsonb(r) ORDER BY to_jsonb(r)->>'entity_id')
++             FROM public.ner_rule_results_3 r WHERE r.data_version=w.data_version
++             AND r.doc_id=w.doc_id AND r.sentence_id=w.sentence_id) AS rule_info,
+             {snapshot_expression('w.press','w.doc_id','w.sentence_id','w.source_data_version')} AS review_snapshot
+             FROM work w WHERE doc_id=%s AND source_data_version=%s
+             ORDER BY sentence_id,storage''', [*params,doc_id,source]).fetchall()
+--- a/src/ner_review_app/pages/review_data.py
++++ b/src/ner_review_app/pages/review_data.py
+@@ -5,7 +5,11 @@
+ # * 설명: 1차·1.1차 합산 검수 및 원본 버전을 보존한 수정·저장
+ # ***************************************************
+ import hashlib
+-import pandas as pd
++from execution.quality_screen import regular_panel
++from src.ner_review_app.modules.review_reasons import (
++    load_review_reasons, review_reason_key, render_review_reference_styles,
++    prepare_review_focus, apply_review_focus,
++)
+ import streamlit as st
+ 
+ from src.config.source_versions import SOURCE_LABELS
+@@ -89,16 +93,23 @@
+         for sentence in load_article_view(press,doc_id,selected_source=original):
+             st.caption(sentence['sentence_id'])
+             st.markdown(highlighted_form(sentence['final_form']),unsafe_allow_html=True)
++render_review_reference_styles()
++histories = load_review_reasons(press,doc_id)
+ response, decision = load_work_evidence(press,doc_id,original)
+ for index,row in enumerate(load_work_sentences(press,method,doc_id,original),1):
+     key = prefix + '_' + hashlib.sha256(f"{row['storage']}|{row['data_version']}|{row['sentence_id']}".encode()).hexdigest()[:18]
+     if key not in st.session_state:
+         st.session_state[key] = row['modified_form'] if row['modified_form'] is not None else row['original_form']
+         st.session_state[key+'_expected'] = dict(row)
+-    with st.container(border=True):
++    history = histories.get(review_reason_key(row), ())
++    focus = prepare_review_focus(history,key)
++    edit, reference = st.columns([3,1])
++    with edit, st.container(border=True):
+         label = ('수정완료' if row['is_modified'] else '이상없음') if row['review_status']=='완료' else '미완료'
+         st.markdown(f"`문장 {index:02d} · {row['sentence_id']}` `{label}`")
+-        st.markdown(highlighted_form(row['original_form']),unsafe_allow_html=True)
++        for title, form in [('원문',row['original_form']),('수정문',st.session_state[key])]:
++            st.markdown('**'+title+'**')
++            st.markdown(apply_review_focus(form,highlighted_form(form),focus),unsafe_allow_html=True)
+         with st.form(key+'_form',border=False):
+             st.text_area('수정문 입력',key=key,height=110)
+             edited, unchanged = st.columns(2)
+@@ -110,12 +121,5 @@
+                 for suffix in ('','_expected','_error'):
+                     st.session_state.pop(key+suffix,None)
+                 st.rerun()
+-        with st.expander('애니알어시스턴트 · Decision / Response 참고정보'):
+-            evidence = [dict(item) for item in response if item['sentence_id']==row['sentence_id']]
+-            if evidence:
+-                st.dataframe(pd.DataFrame(evidence).drop(columns=['sentence_id']),hide_index=True)
+-            choices = [dict(item) for item in decision if item['sentence_id']==row['sentence_id']]
+-            if choices:
+-                st.json(choices[0],expanded=False)
+-            if not evidence and not choices:
+-                st.caption('이 문장의 Decision·Response 결과가 없습니다.')
++    with reference:
++        regular_panel(row,key,history,focus,response,decision)
+--- a/src/ner_review_app/modules/review_snapshot.py
++++ b/src/ner_review_app/modules/review_snapshot.py
+@@ -35,9 +35,12 @@
+     current = {}
+     for name,table,publisher,lock in [('documents','ner_documents','publisher','SHARE'),
+             ('human','ner_human_review','press','UPDATE'),('add','ner_human_review_add','press','UPDATE')]:
+-        rows = conn.execute(f'''SELECT data_version,xmin::text AS row_version FROM public.{table}
++        quality = 'NULL::text' if name=='documents' else 'quality_review_status'
++        rows = conn.execute(f'''SELECT data_version,xmin::text AS row_version,{quality} AS quality_state FROM public.{table}
+             WHERE {publisher}=%s AND doc_id=%s AND sentence_id=%s
+               AND {source_version_sql('data_version')}=%s ORDER BY data_version FOR {lock}''',identity).fetchall()
++        if any(r['quality_state'] in ('수정필요','판단보류') for r in rows):
++            raise ValueError('품질검증 대기 문장입니다. 자동검수의 품질검증에서 확인해주세요.')
+         current[name] = {str(r['data_version']):r['row_version'] for r in rows}
+     expected = row.get('review_snapshot')
+     if expected is not None and expected != current:
