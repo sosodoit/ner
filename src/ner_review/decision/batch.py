@@ -29,6 +29,8 @@ import psycopg
 from psycopg.rows import dict_row
 
 from src.config import get_postgre_connect
+from src.postgresql.article_status import article_stage, record_article_failure
+from src.config.source_versions import source_version
 
 from .decision import DECISION_MODEL
 from .prompt import build_batch_decision_questions, build_batch_decision_system_prompt
@@ -131,6 +133,8 @@ def _answer_value(answer: dict[str, Any]) -> Any:
 def _as_bool(value: Any) -> bool | None:
     if isinstance(value, bool):
         return value
+    if isinstance(value, (int, float)) and value in (0, 1):
+        return bool(value)
     if isinstance(value, str):
         lowered = value.strip().lower()
         if lowered in _TRUE_VALUES or lowered in {"error", "wrong", "needed", "merge"}:
@@ -350,12 +354,12 @@ def stream_review_targets(
 
 def _add_article_context(target, connection, cache):
     """기사당 한 번 조회하여 제목과 앞뒤 한 문장만 참고로 제공."""
-    key = (target["press"], target["doc_id"])
+    key = (source_version(target['data_version']), target["press"], target["doc_id"])
     if cache.get("key") != key:
         with connection.cursor(row_factory=dict_row) as cursor:
             cursor.execute("""
                 SELECT sentence_id, form FROM ner_documents
-                WHERE publisher = %s AND doc_id = %s
+                WHERE data_version = %s AND publisher = %s AND doc_id = %s
                 ORDER BY paragraph_order, sentence_order, sentence_id
             """, key)
             rows = cursor.fetchall()
@@ -421,8 +425,10 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
     usage = _extract_usage(response)
     candidate_rule_ids = _candidate_rule_ids(target)
     check_answer = next((answer for answer in answers if str(answer.get("name", "")).endswith("__needs_response")), None)
-    if check_answer is not None and _as_bool(_answer_value(check_answer)) is None:
-        raise ValueError("needs_response choice가 Boolean으로 해석되지 않음")
+    check_value = _answer_value(check_answer) if check_answer is not None else None
+    check_choice = _as_bool(check_value)
+    if isinstance(check_value, str) and not check_value.strip():
+        check_choice = None
     result = {
         "schema_version": SCHEMA_VERSION,
         "status": "completed",
@@ -477,9 +483,13 @@ def _normalise_result(target: dict[str, Any], response: Any, *, run_id: str, mod
         },
     }
     if check_answer is not None:
-        result["response_check"] = dict(needed=_as_bool(_answer_value(check_answer)),
+        result["response_check"] = dict(needed=check_choice,
                                        confidence=check_answer.get("confidence"),
                                        probabilities=_answer_probabilities(check_answer))
+        if check_choice is None:
+            # 보조 판정의 해석 실패는 정상 확정 없이 정밀 검수로 전달한다.
+            result["response_check"]["parse_error"] = "invalid_boolean_choice"
+            result["response_check"]["raw_choice"] = json.loads(json.dumps(check_value, default=_json_default))
     result["response_gate"] = select_response_candidate(result)
     return result
 
@@ -667,9 +677,12 @@ def run_press(
     limit: int | None = None,
     sentence_ids: Iterable[str] | None = None,
     force: bool = False,
+    track_status: bool = False,
     progress: Callable[[dict[str, Any]], None] | None = print,
 ) -> dict[str, Any]:
     """한 언론사를 배치 처리한다. 완료 JSONL은 재실행 시 건너뛴다."""
+    if track_status and not data_version:
+        raise ValueError('기사 상태 기록에는 이번 실행의 data_version이 필요합니다.')
     if batch_size <= 0 or max_workers <= 0 or max_retries < 0 or (limit is not None and limit <= 0):
         raise ValueError("batch_size/max_workers는 1 이상, max_retries는 0 이상이어야 합니다.")
     if model != SUPPORTED_DECISION_MODEL:
@@ -720,6 +733,7 @@ def run_press(
     }
     _write_summary(directory / "summary.json", summary)
     lock = threading.Lock()
+    status_started = set()
 
     def report(event: dict[str, Any]) -> None:
         with lock:
@@ -748,13 +762,13 @@ def run_press(
                 if limit is not None and selected_count >= limit:
                     break
                 continue
-            _run_batch(pending_batch, summary, directory, api_client, model, run_id, max_workers, max_retries, backoff_seconds, max_backoff_seconds, request_timeout_seconds, max_input_chars, report)
+            _run_batch(pending_batch, summary, directory, api_client, model, run_id, max_workers, max_retries, backoff_seconds, max_backoff_seconds, request_timeout_seconds, max_input_chars, report, track_status=track_status, force=force, status_started=status_started)
             pending_batch = []
             _write_summary(directory / "summary.json", summary)
             if limit is not None and selected_count >= limit:
                 break
         if pending_batch:
-            _run_batch(pending_batch, summary, directory, api_client, model, run_id, max_workers, max_retries, backoff_seconds, max_backoff_seconds, request_timeout_seconds, max_input_chars, report)
+            _run_batch(pending_batch, summary, directory, api_client, model, run_id, max_workers, max_retries, backoff_seconds, max_backoff_seconds, request_timeout_seconds, max_input_chars, report, track_status=track_status, force=force, status_started=status_started)
             _write_summary(directory / "summary.json", summary)
     summary["pending"] = max(0, summary["pending"])
     summary["status"] = "completed" if summary["failed"] == 0 else "completed_with_failures"
@@ -767,10 +781,14 @@ def _run_batch(
     batch: list[dict[str, Any]], summary: dict[str, Any], directory: Path, client: Any, model: str, run_id: str,
     max_workers: int, max_retries: int, backoff_seconds: float, max_backoff_seconds: float,
     request_timeout_seconds: float | None, max_input_chars: int, report: Callable[[dict[str, Any]], None],
+    *, track_status=False, force=False, status_started=None,
 ) -> None:
     completed_rows: list[dict[str, Any]] = []
     failure_rows: list[dict[str, Any]] = []
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+    status_started = status_started if status_started is not None else set()
+    with (article_stage(batch[0]['data_version'], 'decision', list({t['doc_id'] for t in batch}),
+                        enabled=track_status, force=force, started_doc_ids=status_started),
+          ThreadPoolExecutor(max_workers=max_workers) as executor):
         futures = {
             executor.submit(
                 _call_with_retry, target, client=client, model=model, max_retries=max_retries,
@@ -804,11 +822,14 @@ def _run_batch(
                     summary["retry_targets"] += 1
                 summary["unprocessed"] += 1
                 report({"event": status, "press": target["press"], "doc_id": target["doc_id"], "sentence_id": target["sentence_id"], "error": str(exc)})
-    completed_rows.sort(key=lambda row: (str(row["doc_id"]), str(row["sentence_id"])))
-    failure_rows.sort(key=lambda row: (str(row["doc_id"]), str(row["sentence_id"])))
-    _append_jsonl_atomic(directory / "results.jsonl", completed_rows)
-    _append_jsonl_atomic(directory / "failures.jsonl", failure_rows)
-    report({"event": "batch_saved", "batch_size": len(batch), "completed": len(completed_rows), "failed": len(failure_rows)})
+        completed_rows.sort(key=lambda row: (str(row["doc_id"]), str(row["sentence_id"])))
+        failure_rows.sort(key=lambda row: (str(row["doc_id"]), str(row["sentence_id"])))
+        _append_jsonl_atomic(directory / "results.jsonl", completed_rows)
+        _append_jsonl_atomic(directory / "failures.jsonl", failure_rows)
+        if track_status:
+            for row in failure_rows:
+                record_article_failure(row['data_version'], 'decision', [row['doc_id']], row.get('error'))
+        report({"event": "batch_saved", "batch_size": len(batch), "completed": len(completed_rows), "failed": len(failure_rows)})
 
 
 def estimate_usage(targets: Iterable[dict[str, Any]], sample_size: int = 100, chars_per_token: float = 4.0) -> dict[str, Any]:

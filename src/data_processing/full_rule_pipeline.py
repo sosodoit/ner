@@ -10,6 +10,7 @@ import re
 from contextlib import closing
 from itertools import islice
 from pathlib import Path
+from src.postgresql.article_status import article_stage
 
 import pandas as pd
 
@@ -137,7 +138,7 @@ def _inspect_source(path):
     return source_id, len(doc_ids), sentence_count, martial, digest.hexdigest()
 
 
-def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000):
+def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000, track_status=False):
     """이번 실행의 전용 폴더에 원결과/후처리 CSV와 완료 목록 저장. DB 쓰기 없음."""
     input_dir, output_dir = Path(input_dir), Path(output_dir)
     if chunk_size < 1:
@@ -154,7 +155,8 @@ def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000):
         folder.mkdir()
         raw_path, processed_path = folder / "all_rule_results.csv", folder / "all_rule_results_3.csv"
         processed_articles = processed_sentences = row_count = 0
-        with (closing(stream_source(path, digest=digest, require_document=True)) as source,
+        with (article_stage(input_dir.name, 'rule', publisher=path.stem, enabled=track_status),
+              closing(stream_source(path, digest=digest, require_document=True)) as source,
               raw_path.open("w", encoding="utf-8-sig", newline="") as raw_file,
               processed_path.open("w", encoding="utf-8-sig", newline="") as processed_file):
             articles = (doc for is_article, _, doc in source if is_article)
@@ -174,8 +176,8 @@ def run_full_rules(input_dir, output_dir, references, *, chunk_size=1000):
                 processed_sentences += len(observed)
                 row_count += len(raw)
                 print(f"{path.stem}: 기사 {processed_articles:,}/{article_count:,}, 문장 {processed_sentences:,}", flush=True)
-        if digest.hexdigest() != source_sha256:
-            raise ValueError(f"룰 검출 중 원본 변경: {path.name}")
+            if digest.hexdigest() != source_sha256:
+                raise ValueError(f"룰 검출 중 원본 변경: {path.name}")
         entry = dict(publisher=path.stem, data_version=f"{output_dir.name}_{path.stem}",
                      articles=article_count, sentences=sentence_count, rows=row_count,
                      martial_articles=len(martial), source_sha256=source_sha256,

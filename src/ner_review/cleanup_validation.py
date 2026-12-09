@@ -75,8 +75,8 @@ def check_notebooks(doc, expected=T8_HASH, *, complete_titles=False):
 
     rows = [response_row(doc,p,s,i,j) for i,p in enumerate(doc["paragraph"]) for j,s in enumerate(p["sentence"])]
     summary = {}
-    for name in ("run_response_2.ipynb","run_response_2 copy.ipynb"):
-        path = ROOT/name
+    for name in ("run_response_2.ipynb",):
+        path = ROOT/"execution"/name
         # 실제 셀 4의 마지막 ORDER BY 절을 역순으로 넣은 로컬 행에 적용한다.
         sql = next(node.value.value for node in ast.parse(cell(path,4)).body if isinstance(node,ast.Assign)
                    and getattr(node.targets[0],"id","")=="query")
@@ -131,7 +131,7 @@ def check_notebooks(doc, expected=T8_HASH, *, complete_titles=False):
 
 def verify_handoff(db, folder, output, *, complete_titles=True):
     # 실제 전체 처리 노트북의 문장 추출 함수만 로드. 참조 사전·DB·API 초기화 셀 제외
-    tree = ast.parse(cell(ROOT/"run_rule_pipeline_2.ipynb",20))
+    tree = ast.parse(cell(ROOT/"execution/run_rule_pipeline_2.ipynb",20))
     function = next(n for n in tree.body if isinstance(n,ast.FunctionDef) and n.name=="sentence_data_from_documents")
     env = dict(pd=pd,tqdm=lambda docs,**kw: docs)
     exec(compile(ast.Module(body=[function],type_ignores=[]),"<rule cell 20>","exec"),env)
@@ -229,11 +229,11 @@ def verify_rule_candidates(db, folder, output):
     import io
     from contextlib import redirect_stdout, redirect_stderr
 
-    rule_nb = ROOT/"run_rule_pipeline_2.ipynb"
+    rule_nb = ROOT/"execution/run_rule_pipeline_2.ipynb"
     env = dict(pd=pd,Path=Path,summary_df=pd.DataFrame())
     exec(cell(rule_nb,12),env)
     exec(cell(rule_nb,20),env)
-    exec(cell(ROOT/"run_rule_pipeline_3.ipynb",3),env)
+    exec(cell(ROOT/"execution/run_rule_pipeline_3.ipynb",3),env)
     env.update(CLEANED_INPUT_DIR=folder,COMPLETE_TITLES=True)
     stats = Counter()
     with TemporaryDirectory() as tmp,(output/"decision_candidates.jsonl").open("x",encoding="utf-8") as out:

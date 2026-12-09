@@ -13,6 +13,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from .result import save_review_result, write_jsonl
+from src.postgresql.article_status import record_article_failure
 
 
 def now():
@@ -69,6 +70,7 @@ class ResponseState:
         self.directory = directory
         self.run_id = run_id
         self.press = press
+        self.status_version = None
         db.execute("PRAGMA locking_mode=EXCLUSIVE")
         db.execute("BEGIN EXCLUSIVE")
         fresh = not db.execute("SELECT 1 FROM sqlite_master WHERE name='documents'").fetchone()
@@ -205,6 +207,8 @@ class ResponseState:
             for record in failures:
                 write_jsonl(out, record)
                 self.log("document_failed", doc_id=record["doc_id"], error=record["error"])
+                if self.status_version is not None:
+                    record_article_failure(self.status_version, 'response', [record['doc_id']], record['error'])
         self.log("batch_saved", completed=len(changes)-len(failures), failed=len(failures))
 
     def export_parquet(self):

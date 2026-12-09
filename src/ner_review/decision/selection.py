@@ -55,6 +55,8 @@ def select_response_candidate(result):
     error, merge = result.get("tagging_error") or {}, result.get("tagging_merge") or {}
     check = result.get("response_check") or {}
     reasons = []
+    if check.get("parse_error"):
+        reasons.append("invalid_response_check")
     if error.get("is_error") is True:
         reasons.append("tagging_error")
     if merge.get("needed") is True:
@@ -89,7 +91,7 @@ def select_response_candidate(result):
     return dict(policy_version=POLICY_VERSION, review_candidate=bool(reasons), reasons=reasons,
                 boundary_signals=signals, normal_probability=p_normal, merge_probability=p_merge,
                 response_skip_probability=p_skip,
-                low_confidence=any(reason.startswith(("uncertain_", "missing_")) for reason in reasons),
+                low_confidence=any(reason.startswith(("uncertain_", "missing_", "invalid_")) for reason in reasons),
                 min_confidence=min(confidences) if confidences else None)
 
 

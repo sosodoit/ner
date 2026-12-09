@@ -23,6 +23,7 @@ from .response import PROMPT_DIR, create_client, prepare_document, response_requ
 from .response_input import load_response_documents
 from .response_state import ResponseState, atomic_path, now, run_metadata
 from .schema import RESPONSE_SCHEMA
+from src.postgresql.article_status import article_stage
 
 ENDPOINT = "/v1/responses"
 MAX_FILE_BYTES = 200_000_000
@@ -240,7 +241,7 @@ def _remote(client, state, group, poll_seconds, job=None):
 def run_response_batch(doc_ids, output_root, *, press, data_version, provider, model,
                        mode="batch", batch_size=20, max_workers=4, max_retries=3,
                        timeout=120, backoff=2, max_backoff=60, poll_seconds=30, force=False,
-                       load_documents=load_response_documents, client=None, system_prompt=None):
+                       load_documents=load_response_documents, client=None, system_prompt=None, track_status=False):
     """한 언론사의 기사 ID를 실행한다. 같은 출력 루트와 설정으로 재개할 수 있다."""
     provider, mode = provider.upper(), mode.lower()
     if provider not in {"OPENAI", "OPENROUTER"} or mode not in {"batch", "parallel", "sync"}:
@@ -265,6 +266,7 @@ def run_response_batch(doc_ids, output_root, *, press, data_version, provider, m
     with ExitStack() as stack:
         db = stack.enter_context(closing(sqlite3.connect(directory / "manifest.sqlite3", timeout=1)))
         state = ResponseState(db, directory, root.name, press)
+        state.status_version = data_version if track_status else None
         state.restore_exports()
         active = state.job()
         # 진행 중인 서버 작업의 결과는 원래 문서 스냅샷과 함께 먼저 회수한다.
@@ -273,6 +275,7 @@ def run_response_batch(doc_ids, output_root, *, press, data_version, provider, m
                 provider, timeout=timeout, max_retries=max_retries if effective == "batch" else 0))
 
         try:
+            stack.enter_context(article_stage(data_version, 'response', ids, enabled=track_status, force=force))
             if active:
                 if client is None:
                     client = open_client()
