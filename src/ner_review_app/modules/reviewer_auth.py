@@ -19,6 +19,7 @@ REVIEWER_CREDENTIAL_ENV_PREFIX = "NER_REVIEWER_"
 REVIEWER_QUERY_PARAM = "reviewer"
 REVIEWER_TOKEN_QUERY_PARAM = "reviewer_token"
 SAMPLE_REVIEWER = "김소희"
+ALL_REVIEWERS = '__all_reviewers__'
 REVIEW_ADMINS = ("김소희", "김주영", "정유민")
 
 

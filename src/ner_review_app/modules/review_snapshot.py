@@ -10,6 +10,7 @@ from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.reviewer_auth import is_review_admin, REVIEW_ADMINS
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
+from src.ner_review_app.modules.source_access import require_review_write
 
 
 def snapshot_expression(press, doc_id, sentence_id, source_sql=None):
@@ -34,9 +35,12 @@ def lock_and_check(conn, row, storage):
     current = {}
     for name,table,publisher,lock in [('documents','ner_documents','publisher','SHARE'),
             ('human','ner_human_review','press','UPDATE'),('add','ner_human_review_add','press','UPDATE')]:
-        rows = conn.execute(f'''SELECT data_version,xmin::text AS row_version FROM public.{table}
+        quality = 'NULL::text' if name=='documents' else 'quality_review_status'
+        rows = conn.execute(f'''SELECT data_version,xmin::text AS row_version,{quality} AS quality_state FROM public.{table}
             WHERE {publisher}=%s AND doc_id=%s AND sentence_id=%s
               AND {source_version_sql('data_version')}=%s ORDER BY data_version FOR {lock}''',identity).fetchall()
+        if any(r['quality_state'] in ('수정필요','판단보류') for r in rows):
+            raise ValueError('품질검증 대기 문장입니다. 자동검수의 품질검증에서 확인해주세요.')
         current[name] = {str(r['data_version']):r['row_version'] for r in rows}
     expected = row.get('review_snapshot')
     if expected is not None and expected != current:
@@ -62,6 +66,7 @@ def invalidate_sentence(row, reviewer):
 
 
 def save_human_review(row, form, status, reviewer, *, operation='휴먼검수 수정', required_method=None, assigned_only=False):
+    require_review_write(row['data_version'], reviewer)
     if not reviewer or not isinstance(form,str) or status not in ('완료','미완료'):
         raise ValueError('담당자와 수정문, 검수 상태를 확인하세요.')
     with get_postgre_connect() as conn:

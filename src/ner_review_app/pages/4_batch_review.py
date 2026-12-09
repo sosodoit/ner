@@ -9,9 +9,9 @@ import html
 import streamlit as st
 from src.ner_review_app.modules.rule_details import collect_rule_detections, render_rule_detections
 
-from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
+from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer, ALL_REVIEWERS
 from src.ner_review_app.modules.auto_validation import (
-    load_validation_scopes, load_validation_articles, load_validation_sentences,
+    load_validation_presses, load_validation_articles, load_validation_sentences,
     load_validation_context, save_batch_validation,
 )
 from src.ner_review_app.modules.additional_reviews import save_added_review
@@ -21,6 +21,24 @@ from src.ner_review_app.modules.review_comparison import highlighted_form, compa
 from src.ner_review_app.modules.review_reasons import load_review_reasons, review_reason_key, render_review_assistant, render_review_reference_styles
 from src.ner_review_app.modules.review_reasons import prepare_review_focus, apply_review_focus
 from src.ner_review_app.modules._article_list_state import get_article_list_state, render_article_selector
+
+
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, selected_source_versions
+from src.ner_review_app.modules.source_access import selected_source
+
+review_data = selected_source() != VISIBLE_SOURCE_VERSION
+if review_data:
+    from src.ner_review_app.modules import versioned_auto
+    from src.ner_review_app.modules.versioned_auto import (
+        load_validation_presses, load_validation_articles, load_validation_sentences,
+    )
+
+
+def article_label(value):
+    if isinstance(value,str):
+        return value
+    doc,original = value
+    return f"{doc} · {original.removeprefix('review_ner_tagged_')}차" if doc in duplicate_ids else doc
 
 
 def save_sentence(row, key, reviewer, no_issue, position, storage, completion_status, context_key):
@@ -36,7 +54,10 @@ def save_sentence(row, key, reviewer, no_issue, position, storage, completion_st
         expected = dict(row, row_version=st.session_state.get(key + '_version', row['row_version']))
         form = st.session_state[key]
         if row['storage'] == 'add':
-            version = save_added_review(expected, form, status, reviewer, assigned_only=True)
+            version = save_added_review(expected, form, status, reviewer, assigned_only=not review_data)
+        elif review_data:
+            from src.ner_review_app.modules.review_snapshot import save_human_review
+            version = save_human_review(expected,form,status,reviewer,operation='리뷰데이터 문장 검수',required_method='일괄처리')
         else:
             version = save_batch_validation(expected, form, status, reviewer)
         st.session_state[key + '_version'] = version
@@ -55,17 +76,24 @@ def save_sentence(row, key, reviewer, no_issue, position, storage, completion_st
         return
     if completion_status == '미완료':
         try:
-            if validation_article_complete(row['press'], row['doc_id'], reviewer, storage):
-                position['completed_doc_id'] = row['doc_id']
+            if review_data:
+                done = versioned_auto.complete(ALL_REVIEWERS if reviewer=='김소희' else reviewer,
+                    row['press'],row['doc_id'],row['source_data_version'],storage)
+            else:
+                done = validation_article_complete(row['press'], row['doc_id'], reviewer, storage)
+            if done:
+                position['completed_doc_id'] = (row['doc_id'],row['source_data_version']) if review_data else row['doc_id']
         except Exception:
-            position['completion_check_failed_doc_id'] = row['doc_id']
+            position['completion_check_failed_doc_id'] = (row['doc_id'],row['source_data_version']) if review_data else row['doc_id']
             st.session_state[key + '_error'] = '문장은 저장되었습니다. 기사 완료 여부를 확인하지 못해 현재 기사에 머무릅니다.'
 
 
 def reload_sentence(row, key, reviewer):
     try:
         latest = load_validation_sentences(
-            reviewer, row['press'], row['doc_id'], row['data_version'], row['storage'], row['sentence_id'],
+            ALL_REVIEWERS if review_data and reviewer=='김소희' else reviewer,
+            row['press'], row['doc_id'], row['data_version'], row['storage'], row['sentence_id'],
+            **({'original':row['source_data_version']} if review_data else {}),
         )
         if not latest:
             raise ValueError('문장이 삭제되었거나 담당자가 변경되었습니다. 기사 목록을 다시 조회하세요.')
@@ -93,10 +121,9 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
     reason_focus = prepare_review_focus(reason_history, key)
     before = apply_review_focus(original, before, reason_focus)
     after = apply_review_focus(current, after, reason_focus)
-    editable = row['assignee'] == reviewer and (row['storage'] == 'batch' or row['is_source_version'])
+    editable = (row['assignee'] == reviewer or (review_data and reviewer=='김소희')) and (row['storage'] == 'batch' or row['is_source_version'])
     edit, reference = st.columns([3, 1])
     with edit, st.container(border=True):
-        label = '추가검수' if row['storage'] == 'add' else '일괄처리'
         saved = st.session_state.get(key + '_saved', True)
         if conflict:
             status_label = '저장 실패 · 입력 보존'
@@ -106,11 +133,11 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
             status_label = '수정완료' if row['is_modified'] else '이상없음'
         else:
             status_label = '미완료 · 검수 필요'
-        st.markdown(f"`문장 {index:02d} · {row['sentence_id']}` `{label}` `{status_label}`")
+        st.markdown(f"`문장 {index:02d} · {row['sentence_id']}` `{status_label}`")
         if multiple_versions:
             st.caption(f"데이터버전: {row['data_version']}")
-        if row['assignee'] != reviewer:
-            st.caption('다른 담당자의 완료 문장 · 조회 전용')
+        if not editable and row['assignee'] != reviewer:
+            st.caption(f"담당자: {row['assignee']} · 조회 전용")
         elif not editable:
             st.warning('원본 버전 통합 승인 전에는 조회만 가능합니다.')
         st.markdown('<div style="margin-bottom:0.35rem; font-weight:600;">원문</div>', unsafe_allow_html=True)
@@ -141,24 +168,34 @@ def render_validation_sentence(index, key, reviewer, position, multiple_versions
         ):
             st.caption('저는 의심되는 내용을 말씀드려요. 완전히 정확하진 않아요.')
             change = row.get('last_change') or {}
-            if change.get('보류사유'):
+            if not review_data and change.get('보류사유'):
                 st.caption('미완료 사유')
                 st.text(' / '.join(change['보류사유']))
             rules = row.get('rule_info') or []
             if isinstance(rules, dict):
                 rules = [rules]
-            render_rule_detections(collect_rule_detections(rules))
+            errors = row.get('responses') or []
+            if not review_data and not errors:
+                render_rule_detections(collect_rule_detections(rules))
+            for error in errors:
+                st.caption('검수대상')
+                st.text(error['target_span'] or '대상 표현 없음')
+                st.caption('수정 제안')
+                corrected = error['corrected_span']
+                st.text('수정 제안 없음' if corrected is None else corrected or '삭제')
+                st.caption('수정 사유')
+                st.text(error['reason'] or '사유 없음')
             st.caption('수정완료 또는 이상없음을 눌러 저장하세요.')
         render_review_assistant(row, key, reason_history, current, focus=reason_focus)
 
 
 @st.fragment
-def render_validation_context(press, doc_id, key, reviewer):
+def render_validation_context(press, doc_id, key, reviewer, original=None):
     if not st.toggle('전체 기사보기', key=key):
         return
     with st.container(border=True, height=300):
         try:
-            context = load_validation_context(press, doc_id, reviewer)
+            context = versioned_auto.context(press,doc_id,original) if review_data else load_validation_context(press, doc_id, reviewer)
         except Exception as exc:
             st.error(f'원본 기사 조회 실패: {exc}')
             return
@@ -171,16 +208,21 @@ def render_validation_context(press, doc_id, key, reviewer):
 
 render_review_reference_styles()
 reviewer = authenticate_reviewer()
-state = get_article_list_state(('validation', reviewer))
 header = st.empty()
 
 try:
-    search = st.sidebar.text_input('기사ID 또는 문장ID 검색', key='validation_search').strip()
+    search = st.sidebar.text_input('기사ID 또는 문장ID 검색', key='validation_search',
+                                   placeholder='기사ID 또는 문장ID 검색',label_visibility='collapsed').strip()
     press_filter = st.sidebar.container()
     status = st.sidebar.radio('검수상태', ['전체', '미완료', '완료'], index=1, key='validation_status')
-    list_reviewer = None if status == '완료' else reviewer
-    scopes = load_validation_scopes(list_reviewer)
+    list_reviewer = ALL_REVIEWERS if reviewer == '김소희' else reviewer
+    # st.sidebar.caption('담당자 범위: 전체 담당자' if list_reviewer == ALL_REVIEWERS else f'담당자 범위: {reviewer}')
+    state = get_article_list_state(('validation', reviewer, list_reviewer, selected_source()) if review_data else ('validation', reviewer, list_reviewer))
+    scopes = load_validation_presses(list_reviewer)
     if not scopes:
+        press_filter.popover('언론사 (대상 없음)',width='stretch',disabled=True)
+        st.sidebar.radio('조회대상',['전체','일괄처리','추가검수'],disabled=True,key='validation_source_empty')
+        st.sidebar.markdown('**기사 목록** · 0')
         st.info('조회 가능한 자동검수 대상이 없습니다.')
         st.stop()
     presses = sorted({r['press'] for r in scopes})
@@ -218,7 +260,8 @@ try:
     failed_doc = position.get('completion_check_failed_doc_id')
     retained = failed_doc if status == '미완료' and failed_doc == position.get('active_doc_id') else None
     articles, has_next = load_validation_articles(list_reviewer, press, version, storage, status, search, starts[-1], retained)
-    article_ids = [r['doc_id'] for r in articles]
+    duplicate_ids = {r["doc_id"] for r in articles if r.get("copies",1)>1}
+    article_ids = [(r['doc_id'],r['source_data_version']) if review_data else r['doc_id'] for r in articles]
     st.sidebar.markdown('''
         <style>
         .st-key-validation_articles div[role="radiogroup"] {gap:1px; padding-bottom:0 !important; margin-bottom:-20px !important;}
@@ -230,7 +273,9 @@ try:
     ''', unsafe_allow_html=True)
     with st.sidebar.container(border=False, key='validation_articles'):
         article_count = articles[0].get('article_count', len(article_ids)) if articles else 0
-        list_label = '완료 기사 목록' if list_reviewer is None else '내 검수 기사 목록'
+        list_label = ('완료 기사 목록' if list_reviewer is None else
+                      '전체 담당자 기사 목록' if list_reviewer == ALL_REVIEWERS else
+                      '내 검수 기사 목록' if list_reviewer == reviewer else f'{list_reviewer} 담당 기사 목록')
         st.markdown(f'**{list_label} <code style="color:#475569;">{article_count:,}</code>**', unsafe_allow_html=True)
         if not article_ids:
             if len(starts) > 1:
@@ -241,9 +286,10 @@ try:
             else:
                 st.info('조건에 맞는 기사가 없습니다.')
             st.stop()
-        selection_key = 'validation_article_' + hashlib.md5(repr((reviewer, press, version, storage, status, search, starts[-1])).encode()).hexdigest()
+        selection_key = 'validation_article_' + hashlib.md5(repr((reviewer, list_reviewer, press, version, storage, status, search, starts[-1])).encode()).hexdigest()
         select_after_completion(article_ids, position, starts[-1], selection_key)
-        doc_id = render_article_selector(article_ids, position, starts[-1], selection_key)
+        chosen = render_article_selector(article_ids, position, starts[-1], selection_key,format_func=article_label)
+        doc_id,original = chosen if review_data else (chosen,VISIBLE_SOURCE_VERSION)
         previous, page, following = st.columns([0.5, 2, 0.5])
         previous.button('‹', disabled=len(starts) == 1, help='이전 페이지', width='stretch', on_click=starts.pop)
         first = (len(starts) - 1) * 10 + 1
@@ -256,7 +302,8 @@ try:
         following.button('›', disabled=not has_next, help='다음 페이지', width='stretch',
                          on_click=starts.append, args=(article_ids[-1],))
 
-    rows = load_validation_sentences(list_reviewer, press, doc_id, version, storage)
+    rows = load_validation_sentences(list_reviewer, press, doc_id, version, storage,
+                                     **({'original':original} if review_data else {}))
     if not rows:
         st.info('대상이 변경되었습니다. 조회 조건을 다시 선택하세요.')
         st.stop()
@@ -266,13 +313,17 @@ try:
     context_key = selection_key + '_context'
     position.pop('refresh_context', None)
     if list_reviewer is not None or any(row['assignee'] == reviewer for row in rows):
-        render_validation_context(press, doc_id, context_key, reviewer)
+        render_validation_context(press, doc_id, context_key, list_reviewer or reviewer,original)
 
     # 일괄처리·일괄저장은 잠시 숨김. 기존 구현은 1_ner.py에 주석으로 보존.
     # st.button('일괄처리', on_click=apply_batch_processing, ...)
     # st.button('일괄저장', ...)
 
     reason_histories = load_review_reasons(press, doc_id)
+    if review_data:
+        errors = versioned_auto.responses(press,doc_id,original)
+        for row in rows:
+            row['responses'] = errors.get(row['sentence_id'],[])
     for index, row in enumerate(rows, 1):
         identity = (reviewer, row['storage'], row['data_version'], press, doc_id, row['sentence_id'])
         key = 'validation_edit_' + hashlib.md5(repr(identity).encode()).hexdigest()

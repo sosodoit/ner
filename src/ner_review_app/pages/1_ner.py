@@ -6,21 +6,26 @@
 import re
 import html
 import hashlib
-from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version_sql, visible_review_versions, visible_version_sql
+from src.config.source_versions import source_version, VISIBLE_SOURCE_VERSION, source_version_sql, response_press_sql
+from src.ner_review_app.modules.source_access import (selected_source, selected_review_versions as visible_review_versions,
+    selected_version_sql as visible_version_sql, selected_original_sql, scope_selected_review_sql)
 import streamlit as st
 
 #---------------------------------------------------------------------------------------------------------
 # 기본 설정 - 검수 공통 모듈 불러오기
 #---------------------------------------------------------------------------------------------------------
 from src.ner_review.response_input import ENTITY_PATTERN
-from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer
+from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer, ALL_REVIEWERS
 from src.ner_review_app.modules.postgredb import get_postgre_connect, get_review_read_connection
+from src.ner_review_app.modules.review_lookup import press_versions as lookup_presses, doc_condition
 from src.ner_review_app.modules.review_rows import load_review_rows, review_cache_version, invalidate_review_rows
 from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_entity_filter
 from src.ner_review_app.modules.entity_catalog import entity_search_pattern
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, METHOD_DISPLAY_NAMES
-from src.ner_review_app.modules.review_targets import REVIEW_PAGE_SCOPE_CTES as REVIEW_SCOPE_CTES
+from src.ner_review_app.modules.review_targets import method_target_condition
+from src.ner_review_app.modules.review_targets import REVIEW_PAGE_SCOPE_CTES
+REVIEW_SCOPE_CTES = scope_selected_review_sql(REVIEW_PAGE_SCOPE_CTES)
 from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
 from src.ner_review_app.modules.additional_reviews import save_added_review
 from src.ner_review_app.modules.article_reviews import press_from_id
@@ -428,7 +433,7 @@ def save_review_item(item, assignee, modified_form, review_status):
         return
 
     row = dict(item,row_version=item.get('human_row_version'))
-    item['human_row_version'] = save_human_review(row,modified_form,review_status,assignee,assigned_only=True)
+    item['human_row_version'] = save_human_review(row,modified_form,review_status,assignee,assigned_only=source_version(row['data_version'])==VISIBLE_SOURCE_VERSION)
     item['review_snapshot'] = row['review_snapshot']
 
 
@@ -440,7 +445,8 @@ def save_review_add_item(item, assignee, modified_form, review_status):
     storage_row = dict(item, data_version=item["source_data_version"],
                        row_version=item.get("additional_row_version"), review_data_version=item["data_version"])
     item["additional_row_version"] = save_added_review(
-        storage_row, modified_form, review_status, assignee, allow_insert=True, assigned_only=True,
+        storage_row, modified_form, review_status, assignee, allow_insert=True,
+        assigned_only=storage_row['data_version']==VISIBLE_SOURCE_VERSION or storage_row['row_version'] is None,
     )
     item['review_snapshot'] = storage_row['review_snapshot']
     invalidate_review_rows(item["press"], assignee, [item["doc_id"]], status_changed=False)
@@ -490,7 +496,8 @@ def submit_review_sentence(item, reviewer, method, modified_key, no_issue, posit
     position.pop('completion_check_failed_doc_id', None)
     if completion_status == '미완료':
         try:
-            if review_article_complete(item['press'], item['doc_id'], reviewer, method):
+            version_args = {} if selected_source()==VISIBLE_SOURCE_VERSION else {'version':item['data_version']}
+            if review_article_complete(item['press'], item['doc_id'], reviewer, method, **version_args):
                 position['completed_doc_id'] = item['doc_id']
         except Exception:
             position['completion_check_failed_doc_id'] = item['doc_id']
@@ -499,25 +506,8 @@ def submit_review_sentence(item, reviewer, method, modified_key, no_issue, posit
 #---------------------------------------------------------------------------------------------------------
 # 데이터 조회 - 언론사별 데이터 버전
 #---------------------------------------------------------------------------------------------------------
-@st.cache_data(ttl=3600, show_spinner=False)
-def fetch_press_versions():
-    with get_postgre_connect() as conn:
-        rows = conn.execute(
-            f"""
-            SELECT DISTINCT press, data_version
-            FROM public.ner_human_review
-            WHERE {visible_version_sql('data_version')} AND press IS NOT NULL
-              AND data_version IS NOT NULL
-            ORDER BY press, data_version
-            """
-        ).fetchall()
-
-    press_versions = {}
-    for row in rows:
-        data_version = row["data_version"]
-        press = row["press"]
-        press_versions.setdefault(press, []).append(data_version)
-    return press_versions
+def fetch_press_versions(source_version=VISIBLE_SOURCE_VERSION):
+    return lookup_presses(visible_review_versions())
 
 
 def fetch_review_snapshot():
@@ -593,7 +583,7 @@ def review_filter_ctes(press, data_versions, selected_types, review_needed, revi
     allow_rule_fallback = review_needed == "전체" and review_status in ("전체", "error")
     query = f"""
         review_source AS (
-            SELECT run.data_version, SPLIT_PART(v.run_id, '_', 7) AS press,
+            SELECT run.data_version, {response_press_sql('run')} AS press,
                    v.run_id, v.doc_id, v.sentence_id, v.entity_id,
                    v.target_span, v.target_type, v.corrected_span,
                    CASE WHEN v.review_status = 'error'
@@ -604,7 +594,7 @@ def review_filter_ctes(press, data_versions, selected_types, review_needed, revi
             FROM public.ner_reviews AS v
             JOIN public.ner_runs AS run ON run.run_id = v.run_id
             WHERE run.data_version = ANY(%s)
-              AND SPLIT_PART(v.run_id, '_', 7) = %s
+              AND {response_press_sql('run')} = %s
               AND (v.entity_id IS NOT NULL OR {validation_failed})
               {response_doc_condition}
         ), candidate_rules AS NOT MATERIALIZED (
@@ -650,12 +640,12 @@ def review_filter_ctes(press, data_versions, selected_types, review_needed, revi
 def fetch_response_statuses(press, data_versions):
     with get_postgre_connect() as conn:
         rows = conn.execute(
-            """
+            f"""
             SELECT DISTINCT v.review_status
             FROM public.ner_reviews AS v
             JOIN public.ner_runs AS run ON run.run_id = v.run_id
             WHERE v.entity_id IS NOT NULL
-              AND SPLIT_PART(v.run_id, '_', 7) = %s
+              AND {response_press_sql('run')} = %s
               AND run.data_version = ANY(%s)
             ORDER BY v.review_status NULLS LAST
             """,
@@ -728,11 +718,13 @@ def review_list_ctes(
     filter_ctes, params = review_filter_ctes(
         selected_press, data_versions, selected_types, response_review_needed, result_filter, doc_id,
     )
-    if assignee is None:
+    if assignee in (None, ALL_REVIEWERS):
         owned_docs = """SELECT doc_id FROM public.ner_human_review
             WHERE press=%s AND data_version=ANY(%s) AND review_method=%s
               AND (%s::text IS NULL OR doc_id=%s)
-            GROUP BY doc_id HAVING BOOL_AND(review_status IS NOT DISTINCT FROM '완료')"""
+            GROUP BY doc_id"""
+        if assignee == ALL_REVIEWERS:
+            owned_docs = owned_docs.replace(" HAVING BOOL_AND(review_status IS NOT DISTINCT FROM '완료')", '')
         params.extend([selected_press, list(data_versions), review_method, doc_id, doc_id])
     else:
         owned_docs = """SELECT DISTINCT doc_id FROM public.ner_human_review
@@ -740,30 +732,29 @@ def review_list_ctes(
               AND (%s::text IS NULL OR doc_id=%s)"""
         params.extend([selected_press, list(data_versions), assignee, doc_id, doc_id])
     params.extend([selected_press, list(data_versions), doc_id])
+    if doc_id is None:
+        doc_filter,keys = doc_condition('h',search_text)
+        if doc_filter:
+            marker = 'AND h.doc_id IN (SELECT doc_id FROM owned_review_docs)'
+            page_scope_ctes = page_scope_ctes.replace(marker,marker+doc_filter)
+            params.extend(keys)
     category = []
     if review_method:
         category.append("s.review_method = %s")
         params.append(review_method)
-    if review_method == HUMAN_REVIEW_METHOD and assignee is not None:
-        category.append("""((s.final_result = 'error' AND s.human_error)
-            OR (s.final_result = 'normal' AND s.rule_detected)
-            OR s.auto_completed OR s.needs_human_review)""")
+    category.append(method_target_condition('s.final_result'))
 
     # 검색·오류유형·개체 필터로 숨겨진 문장까지 포함해 기사 완료 여부를 판단한다.
-    assigned_condition = "TRUE" if assignee is None else "assignee = %s"
-    if assignee is not None:
+    assigned_condition = "TRUE" if assignee in (None, ALL_REVIEWERS) else "assignee = %s"
+    if assignee not in (None, ALL_REVIEWERS):
         params.extend([assignee, assignee])
-    filters = ["TRUE" if assignee is None else "s.assignee = %s"]
+    filters = ["TRUE" if assignee in (None, ALL_REVIEWERS) else "s.assignee = %s"]
     if review_method == HUMAN_REVIEW_METHOD and response_review_status != "전체":
         filters.append("s.final_result = %s")
         params.append("error" if response_review_status == "error" else "normal")
     if completion_status != "전체":
-        if review_method == HUMAN_REVIEW_METHOD and completion_status == "완료":
-            filters.append("(s.review_status = '완료' OR s.doc_id = %s)")
-            params.append(retained_doc_id)
-        else:
-            filters.append("(s.article_completed = %s OR s.doc_id = %s)")
-            params.extend([completion_status == "완료", retained_doc_id])
+        filters.append("s.article_completed = %s")
+        params.append(completion_status == "완료")
     if search_text.strip():
         filters.append("(s.doc_id ILIKE %s OR s.sentence_id ILIKE %s)")
         params.extend([f"%{search_text.strip()}%"] * 2)
@@ -789,7 +780,7 @@ def review_list_ctes(
                        CASE WHEN BOOL_OR(s.human_error) OVER article THEN 'error' ELSE 'normal' END
                    END AS final_result
             FROM review_sentences s
-            WINDOW article AS (PARTITION BY s.press, s.doc_id)
+            WINDOW article AS (PARTITION BY s.press, s.doc_id, {source_version_sql('s.data_version')})
         ), eligible AS (
             SELECT s.* FROM classified s
             WHERE s.doc_id IN (SELECT doc_id FROM owned_review_docs)
@@ -797,7 +788,7 @@ def review_list_ctes(
         ), assigned_article_status AS (
             SELECT eligible.*,
                    BOOL_AND(review_status IS NOT DISTINCT FROM '완료')
-                       OVER (PARTITION BY press, doc_id) AS article_completed
+                       OVER (PARTITION BY press, doc_id, {source_version_sql('data_version')}) AS article_completed
             FROM eligible WHERE {assigned_condition}
         ), filtered AS (
             SELECT s.* FROM assigned_article_status s
@@ -816,7 +807,7 @@ def fetch_review_entities(
     search_text, response_review_needed, response_review_status,
     entity_search="", frequent_first=True, after=None,
 ):
-    """완료 상태와 무관하게 내 검수대상의 개체 쌍을 30개씩 찾는다."""
+    """공통 검수대상에 속한 개체 쌍을 완료 상태와 무관하게 조회한다."""
     scope_ctes, params = review_list_ctes(
         selected_press, data_versions, selected_types, review_method, assignee,
         search_text, response_review_needed, response_review_status,
@@ -841,14 +832,17 @@ def fetch_review_entities(
                 f"""
                 WITH {scope_ctes}, scoped_entities AS MATERIALIZED (
                     SELECT DISTINCT l.entity_name, l.entity_type
-                    FROM (SELECT DISTINCT doc_id, sentence_id FROM filtered) s
+                    FROM (SELECT DISTINCT data_version,doc_id,sentence_id FROM filtered) s
                     JOIN public.ner_entity_location l
                       ON l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
-                    WHERE {location_condition}
+                    WHERE l.data_version={source_version_sql('s.data_version')} AND {location_condition}
                 )
                 SELECT f.entity_name, f.entity_type, f.mention_count
                 FROM scoped_entities e
-                JOIN public.ner_entity_frequency f USING (entity_name, entity_type)
+                JOIN (SELECT entity_name,entity_type,SUM(mention_count) AS mention_count
+                      FROM public.ner_entity_frequency WHERE {selected_original_sql('data_version')}
+                      GROUP BY entity_name,entity_type) f
+                  ON f.entity_name=e.entity_name AND f.entity_type=e.entity_type
                 WHERE {" AND ".join(conditions) or "TRUE"}
                 ORDER BY f.mention_count {direction}, f.entity_name {direction}, f.entity_type {direction}
                 LIMIT %s
@@ -876,33 +870,76 @@ def fetch_rule_results(
     response_review_needed="전체", response_review_status="전체", selected_entity=None,
     completion_status="전체", retained_doc_id=None,
 ):
-    """본문 없이 기사 색인을 캐시하고 페이지·완료 조건은 색인에 적용한다."""
-    if ((assignee is None or review_method == "휴먼검수") and set(selected_types) == set(ERROR_TYPES)
+    """검수대상을 먼저 좁히고 기사 완료·페이지 조건을 DB에서 적용한다."""
+    if (set(selected_types) == set(ERROR_TYPES)
             and response_review_needed == response_review_status == "전체"):
         # 공유 완료·계엄기사 기본 목록의 상태는 검수행으로 결정한다. 룰은 선택 기사에서 조회한다.
-        owner_filter = "AND h.assignee = %s" if assignee is not None else ""
+        owner_filter = "AND h.assignee = %s" if assignee not in (None, ALL_REVIEWERS) else ""
         completed_filter = "AND article_completed" if assignee is None else ""
-        scope_ctes = f"""
-            eligible AS (
-                SELECT h.data_version, h.press, h.doc_id, h.sentence_id, h.review_status, h.assignee,
-                       NULL::text AS final_result
-                FROM public.ner_human_review h
-                WHERE h.press = %s AND h.data_version = ANY(%s) AND h.review_method = %s {owner_filter}
-                  AND {visible_version_sql('h.data_version')}
-            ), assigned_article_status AS (
-                SELECT eligible.*, BOOL_AND(review_status IS NOT DISTINCT FROM '완료')
-                    OVER (PARTITION BY press, doc_id) AS article_completed
-                FROM eligible
-            ), filtered AS (
-                SELECT * FROM assigned_article_status
-                WHERE (%s = '' OR doc_id ILIKE %s OR sentence_id ILIKE %s) {completed_filter}
-            )
-        """
-        term = search_text.strip()
-        params = [selected_press, list(data_versions), review_method]
-        if assignee is not None:
+        version_filter = visible_version_sql('h.data_version')
+        if all(version in {VISIBLE_SOURCE_VERSION, *visible_review_versions()} for version in data_versions):
+            version_filter = 'TRUE'
+        doc_filter,doc_params = doc_condition('h',search_text)
+        assigned_rows = f"""scope AS NOT MATERIALIZED (
+            SELECT %s::text AS press,%s::text[] AS versions,%s::text AS doc_id
+        ), assigned_rows AS MATERIALIZED (
+            SELECT h.data_version,h.press,h.doc_id,h.sentence_id,h.review_status
+            FROM public.ner_human_review h CROSS JOIN scope p
+            WHERE h.press=p.press AND h.data_version=ANY(p.versions)
+              AND {version_filter} AND h.review_method=%s {owner_filter} {doc_filter}
+        )"""
+        params = [selected_press,list(data_versions),None,review_method]
+        if assignee not in (None, ALL_REVIEWERS):
             params.append(assignee)
-        params.extend([term, f"%{term}%", f"%{term}%"])
+        params.extend(doc_params)
+        if selected_source()!=VISIBLE_SOURCE_VERSION and assignee==ALL_REVIEWERS:
+            from src.ner_review_app.modules.review_work import work_scope
+            scope,params = work_scope(selected_press,review_method,search=search_text)
+            verdict = "'error'::text" if review_method==HUMAN_REVIEW_METHOD else "NULL::text"
+            scope_ctes = scope.removeprefix('WITH ') + f''', eligible AS (
+                SELECT data_version,press,doc_id,sentence_id,review_status,{verdict} AS final_result
+                FROM work
+            )'''
+        elif review_method == HUMAN_REVIEW_METHOD:
+            error_filter,error_params = doc_condition('v',search_text)
+            params.extend(error_params)
+            # 오류 판정이 있는 배정 문장과, 공통 범위에서 룰이 있는 기사의 교집합.
+            scope_ctes = assigned_rows + f""", error_keys AS MATERIALIZED (
+                SELECT DISTINCT run.data_version,v.doc_id,v.sentence_id
+                FROM scope p JOIN public.ner_runs run ON run.data_version=ANY(p.versions)
+                    AND {response_press_sql('run')}=p.press
+                CROSS JOIN LATERAL (
+                    SELECT v.doc_id,v.sentence_id FROM public.ner_reviews v
+                    WHERE v.run_id=run.run_id AND v.entity_id IS NOT NULL
+                      AND v.review_status='error' {error_filter} OFFSET 0
+                ) v
+            ), error_rows AS MATERIALIZED (
+                SELECT h.* FROM assigned_rows h JOIN error_keys USING(data_version,doc_id,sentence_id)
+            ), rule_docs AS MATERIALIZED (
+                SELECT e.doc_id FROM (SELECT DISTINCT doc_id FROM error_rows) e CROSS JOIN scope p
+                WHERE EXISTS (
+                    SELECT 1 FROM public.ner_human_review h
+                    JOIN public.ner_rule_results_3 r USING(data_version,doc_id,sentence_id)
+                    WHERE h.press=p.press AND h.data_version=ANY(p.versions) AND {version_filter}
+                      AND h.doc_id=e.doc_id AND r.has_active_rule IS DISTINCT FROM FALSE OFFSET 0
+                )
+            ), eligible AS (
+                SELECT h.*,'error'::text AS final_result FROM error_rows h JOIN rule_docs USING (doc_id)
+            )"""
+        else:
+            # 계엄기사 기본 목록에는 개체 판정·룰 집계가 필요하지 않다.
+            scope_ctes = assigned_rows + """, eligible AS (
+                SELECT h.*,NULL::text AS final_result FROM assigned_rows h
+            )"""
+        scope_ctes += f""", assigned_article_status AS (
+            SELECT eligible.*, BOOL_AND(review_status IS NOT DISTINCT FROM '완료')
+                OVER (PARTITION BY press,doc_id,{source_version_sql('data_version')}) AS article_completed FROM eligible
+        ), filtered AS (
+            SELECT * FROM assigned_article_status
+            WHERE (%s='' OR doc_id ILIKE %s OR sentence_id ILIKE %s) {completed_filter}
+        )"""
+        term = search_text.strip()
+        params.extend([term,f'%{term}%',f'%{term}%'])
     else:
         scope_ctes, params = review_list_ctes(
             selected_press, data_versions, selected_types, review_method, assignee,
@@ -910,11 +947,12 @@ def fetch_rule_results(
         )
     entity_matches = "TRUE"
     if selected_entity is not None:
-        entity_matches = """BOOL_OR(EXISTS (
+        entity_matches = f"""BOOL_OR(EXISTS (
             SELECT 1 FROM public.ner_entity_location l
-            WHERE l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
+            WHERE l.data_version={source_version_sql('s.data_version')}
+              AND l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
               AND l.entity_name = %s AND l.entity_type = %s
-        )) OVER (PARTITION BY s.doc_id)"""
+        )) OVER (PARTITION BY s.doc_id,{source_version_sql('s.data_version')})"""
         params.extend(selected_entity)
     if review_method == HUMAN_REVIEW_METHOD:
         press_counts = """SELECT COUNT(DISTINCT doc_id) AS press_article_count,
@@ -922,6 +960,7 @@ def fetch_rule_results(
                           FROM eligible"""
     else:
         press_counts = "SELECT COUNT(DISTINCT doc_id) AS press_article_count, 0 AS final_errors FROM eligible"
+    # 계엄기사는 목록에서 판정 정보를 소비하지 않는다. 선택한 기사의 상세 조회에만 포함한다.
     query = f"""
         WITH {scope_ctes}, entity_docs AS (
             SELECT s.*, {entity_matches} AS entity_matches
@@ -934,24 +973,38 @@ def fetch_rule_results(
                    MIN(s.sentence_id) AS sentence_id
             FROM entity_docs s WHERE s.entity_matches
             GROUP BY s.data_version, s.press, s.doc_id, s.final_result, s.article_completed
+        ), matching_articles AS (
+            SELECT * FROM articles
+            WHERE (%s='전체' OR article_completed=(%s='완료'))
+        ), ordered_ids AS (
+            SELECT doc_id, ROW_NUMBER() OVER (
+                ORDER BY SUBSTRING(doc_id FROM '(?:^|[.])([0-9]+)$')::numeric NULLS LAST,doc_id
+            ) AS position
+            FROM (SELECT DISTINCT doc_id FROM matching_articles) ids
+        ), page_ids AS MATERIALIZED (
+            SELECT doc_id FROM ordered_ids
+            WHERE (position>%s AND position<=%s) OR doc_id=%s
+        ), page_articles AS (
+            SELECT a.* FROM matching_articles a JOIN page_ids i USING (doc_id)
+        ), matching_count AS (
+            SELECT COUNT(*) AS filtered_article_count FROM ordered_ids
         )
-        SELECT a.*, c.* FROM counts c LEFT JOIN articles a ON TRUE
+        SELECT a.*, c.*, m.filtered_article_count
+        FROM counts c CROSS JOIN matching_count m LEFT JOIN page_articles a ON TRUE
         ORDER BY SUBSTRING(a.doc_id FROM '(?:^|[.])([0-9]+)$')::numeric NULLS LAST,
                  a.doc_id, a.data_version
     """
-    rows = load_review_rows(query, params, (review_snapshot, review_cache_version(selected_press, assignee)))
-    matching = [row for row in rows if row["doc_id"] is not None and (
-        completion_status == "전체" or row["article_completed"] == (completion_status == "완료")
-        or (assignee is not None and review_method == HUMAN_REVIEW_METHOD
-            and completion_status == "완료" and row.get("has_completed"))
-        or row["doc_id"] == retained_doc_id
-    )]
-    doc_ids = list(dict.fromkeys(row["doc_id"] for row in matching))
-    page_ids = set(doc_ids[offset:offset + limit])
-    if retained_doc_id in doc_ids:
-        page_ids.add(retained_doc_id)
-    return ([row for row in matching if row["doc_id"] in page_ids],
-            len(doc_ids), rows[0]["press_article_count"], rows[0]["final_errors"])
+    params.extend([completion_status, completion_status, offset, offset + limit, retained_doc_id])
+    if selected_source()!=VISIBLE_SOURCE_VERSION:
+        from src.ner_review_app.modules.review_lookup import article_list
+        with get_review_read_connection() as conn:
+            conn.execute("SET LOCAL statement_timeout='60s'")
+            rows = article_list(conn,query,params)
+    else:
+        rows = load_review_rows(query, params, (review_snapshot, review_cache_version(selected_press, assignee)))
+    matching = [{key: value for key, value in row.items() if key != 'filtered_article_count'}
+                for row in rows if row['doc_id'] is not None]
+    return (matching, rows[0]['filtered_article_count'], rows[0]['press_article_count'], rows[0]['final_errors'])
 
 
 def fetch_review_details(
@@ -975,7 +1028,7 @@ def fetch_review_details(
         SELECT s.*, h.original_form, h.modified_form, h.is_modified,
                {source_version_sql('s.data_version')} AS source_data_version,
                h.xmin::text AS human_row_version,
-               {snapshot_expression('s.press','s.doc_id','s.sentence_id')} AS review_snapshot,
+               {snapshot_expression('s.press','s.doc_id','s.sentence_id', source_version_sql('s.data_version'))} AS review_snapshot,
                h.change_log -> -1 AS last_change,
                r.entity_id, r.entity_tagging, {rule_types} AS response_error_types,
                d.detected_entities, d.candidate_rule_ids, d.tagging_error_result, d.tagging_merge_result
@@ -1008,9 +1061,10 @@ def select_next_review_article(scope_args, selected_entity, current_doc_id, posi
     scope_ctes, params = review_list_ctes(*scope_args)
     entity_condition = "TRUE"
     if selected_entity is not None:
-        entity_condition = """EXISTS (
+        entity_condition = f"""EXISTS (
             SELECT 1 FROM public.ner_entity_location l
-            WHERE l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
+            WHERE l.data_version={source_version_sql('s.data_version')}
+              AND l.doc_id = s.doc_id AND l.sentence_id = s.sentence_id
               AND l.entity_name = %s AND l.entity_type = %s
         )"""
         params.extend(selected_entity)
@@ -1095,10 +1149,12 @@ def fetch_article_sentences(
         selected_rule_columns = "NULL AS rule_result_placeholder"
 
     entity_order = ", r.entity_id" if selected_rules else ""
-    if assignee is None:
+    if assignee in (None, ALL_REVIEWERS):
         owned_docs = f"""SELECT doc_id FROM public.ner_human_review
             WHERE press=%s AND review_method=%s AND doc_id=%s AND {visible_version_sql('data_version')}
-            GROUP BY doc_id HAVING BOOL_AND(review_status IS NOT DISTINCT FROM '완료')"""
+            GROUP BY doc_id"""
+        if assignee == ALL_REVIEWERS:
+            owned_docs = owned_docs.replace(" HAVING BOOL_AND(review_status IS NOT DISTINCT FROM '완료')", '')
         owned_params = (press, selected_review_method, doc_id)
     else:
         owned_docs = """SELECT DISTINCT doc_id FROM public.ner_human_review
@@ -1120,7 +1176,7 @@ def fetch_article_sentences(
             a.xmin::text AS additional_row_version,
             h.xmin::text AS human_row_version,
             h.assignee AS assignee,
-            {snapshot_expression('target.press','n.doc_id','n.sentence_id')} AS review_snapshot,
+            {snapshot_expression('target.press','n.doc_id','n.sentence_id', 'n.data_version')} AS review_snapshot,
             a.assignee AS additional_assignee,
             target.press AS press,
             n.doc_id AS doc_id,
@@ -1148,7 +1204,9 @@ def fetch_article_sentences(
                  WHEN a.sentence_id IS NOT NULL THEN a.is_modified ELSE FALSE END AS is_modified,
             (CASE WHEN h.sentence_id IS NOT NULL THEN h.change_log ELSE a.change_log END) -> -1 AS last_change,
             CASE WHEN h.sentence_id IS NULL THEN 'add' ELSE 'human' END AS review_storage,
-            CASE WHEN h.sentence_id IS NULL THEN 'N' ELSE 'Y' END AS review_target,
+            CASE WHEN h.sentence_id IS NOT NULL
+                AND (h.review_method <> 'LLM검수' OR (verdict.final_result='error' AND s.human_error))
+                THEN 'Y' ELSE 'N' END AS review_target,
             s.sentence_result, s.rule_detected,
             d.detected_entities,
             d.candidate_rule_ids,
@@ -1170,12 +1228,13 @@ def fetch_article_sentences(
         LEFT JOIN review_sentences s
           ON s.data_version = h.data_version AND s.press = h.press
          AND s.doc_id = h.doc_id AND s.sentence_id = h.sentence_id
+        LEFT JOIN rule_articles verdict ON verdict.press=s.press AND verdict.doc_id=s.doc_id
         LEFT JOIN public.ner_human_review_add AS a
           ON a.data_version = n.data_version
          AND a.press = target.press
          AND a.doc_id = n.doc_id
          AND a.sentence_id = n.sentence_id
-         AND a.assignee = target.assignee
+         AND (a.assignee = target.assignee OR {'TRUE' if assignee == ALL_REVIEWERS else 'FALSE'})
         LEFT JOIN public.ner_decision_results AS d
           ON d.data_version = target.data_version
          AND d.press = target.press
@@ -1195,7 +1254,8 @@ def fetch_article_sentences(
     return load_review_rows(
         query,
         (*filter_params, *owned_params,
-         press, [data_version], doc_id, data_version, press, assignee, doc_id, selected_review_method),
+         press, [data_version], doc_id, data_version, press,
+         None if assignee == ALL_REVIEWERS else assignee, doc_id, selected_review_method),
         (review_snapshot, review_cache_version(press, doc_id=doc_id)),
     )
 
@@ -1490,9 +1550,9 @@ authenticated_assignee = authenticate_reviewer()
 show_detailed_review = False
 ner_header_placeholder = st.empty()
 page_review_method = globals().get("REVIEW_PAGE_METHOD", HUMAN_REVIEW_METHOD)
-article_state = get_article_list_state(("review", page_review_method, authenticated_assignee))
+article_state = get_article_list_state(("review", selected_source(), page_review_method, authenticated_assignee))
 filter_prefix = "review_" + hashlib.md5(
-    repr((page_review_method, authenticated_assignee)).encode("utf-8")
+    repr((selected_source(), page_review_method, authenticated_assignee)).encode("utf-8")
 ).hexdigest()
 press_widget_key = f"{filter_prefix}_press"
 search_widget_key = f"{filter_prefix}_search"
@@ -1502,7 +1562,7 @@ entity_filter_prefix = f"{filter_prefix}_entity"
 
 try:
     requested_press = st.query_params.get("press")
-    press_versions = fetch_press_versions()
+    press_versions = fetch_press_versions(selected_source())
     review_snapshot = fetch_review_snapshot()
 
 except Exception as exc:
@@ -1510,6 +1570,12 @@ except Exception as exc:
     st.stop()
 
 if not press_versions:
+    st.sidebar.text_input("기사ID 또는 문장ID 검색",disabled=True,key=search_widget_key,label_visibility="collapsed",placeholder="기사ID 또는 문장ID 검색")
+    st.sidebar.popover("언론사 (대상 없음)",disabled=True,width="stretch")
+    st.sidebar.popover("오류유형 (전체)",disabled=True,width="stretch")
+    st.sidebar.radio("검수상태",["전체","미완료","완료"],index=1,disabled=True,key=completion_widget_key)
+    st.sidebar.checkbox("개체명 목록 기준 검수",disabled=True)
+    st.sidebar.markdown("**기사 목록** · 0")
     st.info("조회 가능한 데이터가 없습니다.")
     st.stop()
 
@@ -1633,7 +1699,8 @@ scope_label = selected_review_method_display
 completion_status = st.sidebar.radio(
     "검수상태", ["전체", "미완료", "완료"], index=1, key=completion_widget_key,
 )
-list_assignee = None if completion_status == "완료" else authenticated_assignee
+list_assignee = ALL_REVIEWERS if authenticated_assignee == '김소희' else authenticated_assignee
+# st.sidebar.caption('담당자 범위: 전체 담당자' if list_assignee == ALL_REVIEWERS else f'담당자 범위: {authenticated_assignee}')
 
 #---------------------------------------------------------------------------------------------------------
 # 사이드바 - 우선 검수 개체 선택
@@ -1797,7 +1864,7 @@ try:
         else position.get('active_doc_id') if completion_status != '미완료' and position.get('active_page') == offset else None
     )
     has_pending = True
-    if completion_status == '미완료' and not retained_doc_id:
+    if completion_status == '미완료' and not retained_doc_id and list_assignee != ALL_REVIEWERS:
         has_pending = bool(load_review_rows('''
             SELECT 1 FROM public.ner_human_review
             WHERE press = %s AND data_version = ANY(%s) AND assignee = %s
@@ -1843,7 +1910,8 @@ if offset and not page_doc_ids:
 #---------------------------------------------------------------------------------------------------------
 # 좌측 사이드바 - 검수 기사 목록 및 페이지 이동
 #---------------------------------------------------------------------------------------------------------
-list_label = '완료 기사 목록' if list_assignee is None else '내 검수 기사 목록'
+list_label = ('전체 담당자 기사 목록' if list_assignee == ALL_REVIEWERS else
+              '완료 기사 목록' if list_assignee is None else '내 검수 기사 목록')
 st.sidebar.markdown(f'**{list_label} <code style="color:#475569;">{filtered_article_count:,}</code>**', unsafe_allow_html=True)
 
 if page_doc_ids:
@@ -1857,8 +1925,15 @@ if page_doc_ids:
         version_key = f"{selection_key}_version_{selected_id}"
         if st.session_state.get(version_key) not in versions:
             saved_version = saved_versions.get(selected_id)
-            st.session_state[version_key] = saved_version if saved_version in versions else versions[0]
-        selected_version = st.sidebar.selectbox("데이터 버전", versions, key=version_key)
+            # 데이터 버전 디폴드 값 설정 
+            default_version = 'all_pass_ner_tagged_5' if 'all_pass_ner_tagged_5' in versions else versions[0]
+            st.session_state[version_key] = saved_version if saved_version in versions else default_version
+            # st.session_state[version_key] = saved_version if saved_version in versions else versions[0]
+        if selected_source()!=VISIBLE_SOURCE_VERSION:
+            selected_version = st.sidebar.selectbox("기사 차수",versions,key=version_key,
+                format_func=lambda v:source_version(v).removeprefix('review_ner_tagged_')+'차')
+        else:
+            selected_version = st.sidebar.selectbox("데이터 버전", versions, key=version_key)
     else:
         selected_version = versions[0]
     saved_versions[selected_id] = selected_version
@@ -2062,6 +2137,8 @@ def build_review_references(item):
     fallback_matches = set()
     grouped = {}
     for row in responses:
+        if selected_source()!=VISIBLE_SOURCE_VERSION and row.get('review_status')!='error':
+            continue
         entity_id = row["entity_id"]
         target = row.get("target_span") or ""
         corrected = row.get("corrected_span")
@@ -2135,9 +2212,11 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
         or (item.get('additional_row_version') is None
             and not any((item.get('review_snapshot') or {}).get(storage) for storage in ('human', 'add')))
     )
-    if completion_status == '완료':
+    if completion_status == '완료' or authenticated_assignee == '김소희':
         owner = item.get('additional_assignee') if item.get('review_storage') == 'add' else item.get('assignee')
         editable = editable and owner == authenticated_assignee
+        if selected_source()!=VISIBLE_SOURCE_VERSION and authenticated_assignee=='김소희':
+            editable = item.get('review_storage')!='add' or item.get('additional_row_version') is not None
     # method_label = METHOD_DISPLAY_NAMES.get(item.get("review_method"), "참고 문장") if review_target == "Y" else "참고 문장"
     # if review_target == "Y" and item.get("review_method") == HUMAN_REVIEW_METHOD:
     #     method_label += " · 문장 " + (RESPONSE_STATUS_NAMES[item["sentence_result"]] if item.get("sentence_result") else "개체 판정 없음")
@@ -2254,7 +2333,7 @@ def render_sentence_layout(idx, sentence_key, item, sentence_id, matches, decisi
             ):
                 st.caption("저는 의심되는 내용을 말씀드려요. 정확하진 않아요.")
                 # st.divider()
-                if visible_rule_matches:
+                if visible_rule_matches and selected_source()==VISIBLE_SOURCE_VERSION:
                     st.markdown(
                         rule_result_html(rule for rule, _ in visible_rule_matches),
                         unsafe_allow_html=True,
@@ -2328,7 +2407,7 @@ else:
             sentence_rows = [
                 row for doc_id in detail_doc_ids
                 for row in fetch_review_details(
-                    selected_press, press_versions[selected_press], selected_types, doc_id,
+                    selected_press, [selected_version] if selected_source()!=VISIBLE_SOURCE_VERSION else press_versions[selected_press], selected_types, doc_id,
                     selected_review_method, list_assignee, search_text,
                     response_review_needed, response_review_status,
                 )

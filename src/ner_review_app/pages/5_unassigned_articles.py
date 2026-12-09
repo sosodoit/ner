@@ -8,9 +8,8 @@ import sys
 import html
 import hashlib
 import streamlit as st
-from src.config.source_versions import VISIBLE_SOURCE_VERSION, SOURCE_LABELS
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, SOURCE_LABELS, selected_source_versions
 from src.ner_review_app.modules.source_access import selected_source
-from src.ner_review_app.modules.review_source_data import load_review_entities, review_entity_condition
 from pathlib import Path
 
 #---------------------------------------------------------------------------------------------------------
@@ -22,11 +21,13 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.entity_filter import ENTITY_PAGE_SIZE, render_entity_filter
-from src.ner_review_app.modules.entity_catalog import entity_search_pattern
+from src.ner_review_app.modules.entity_catalog import entity_search_pattern, catalog_available
 from src.ner_review_app.modules.entity_tags import ENTITY_TAG_PATTERN
 from src.ner_review_app.modules._article_list_state import get_article_list_state, remember_article_filters, render_article_selector
 from src.ner_review_app.modules.reviewer_auth import authenticate_reviewer, is_review_admin
 from src.ner_review_app.modules.article_reviews import load_article_view, save_article_sentence, press_from_id
+from src.ner_review_app.modules.review_source_data import load_review_entities
+from src.ner_review_app.modules.article_lookup import publisher_ranges, article_page
 from src.ner_review_app.modules.review_comparison import highlighted_form, comparison_forms
 
 
@@ -40,18 +41,8 @@ TAG_PATTERN = re.compile(ENTITY_TAG_PATTERN)
 #---------------------------------------------------------------------------------------------------------
 # 기능 - 원본 기사 언론사 조회
 #---------------------------------------------------------------------------------------------------------
-@st.cache_data(ttl=3600, show_spinner=False)
 def load_presses(source_version=VISIBLE_SOURCE_VERSION):
-    if source_version not in SOURCE_LABELS:
-        raise ValueError("지원하지 않는 원본 버전입니다.")
-    with get_postgre_connect() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("SET TRANSACTION READ ONLY")
-            rows = cursor.execute(
-                f"SELECT DISTINCT publisher FROM (SELECT * FROM public.ner_documents WHERE data_version='{source_version}') "
-                "WHERE publisher IS NOT NULL ORDER BY publisher"
-            ).fetchall()
-    return [row["publisher"] for row in rows]
+    return list(publisher_ranges(source_version))
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -88,13 +79,13 @@ def sample_search_conditions(search_text, source_version=VISIBLE_SOURCE_VERSION)
 
 @st.cache_data(ttl=900, max_entries=64, show_spinner=False)
 def load_entity_page(press, entity_type, entity_search="", frequent_first=True, after=None, article_search="", source_version=VISIBLE_SOURCE_VERSION):
-    if source_version not in SOURCE_LABELS:
-        raise ValueError('지원하지 않는 원본 버전입니다.')
     if source_version != VISIBLE_SOURCE_VERSION:
         return load_review_entities(source_version, press, entity_type, entity_search, frequent_first, after, article_search)
+    if source_version not in SOURCE_LABELS:
+        raise ValueError('지원하지 않는 원본 버전입니다.')
     """빈도표에서 현재 언론사의 기사에 있는 개체 쌍만 찾는다."""
-    location_conditions = []
-    conditions = []
+    location_conditions = [f"l.data_version='{source_version}'"]
+    conditions = [f"f.data_version='{source_version}'"]
     document_search, article_condition, search_params = sample_search_conditions(article_search, source_version)
     params = [press, *search_params]
     if entity_type:
@@ -130,7 +121,7 @@ def load_entity_page(press, entity_type, entity_search="", frequent_first=True, 
               AND EXISTS (SELECT 1 FROM sample_docs)
               AND EXISTS (
                   SELECT 1 FROM public.ner_entity_location l
-                  WHERE l.entity_name = f.entity_name AND l.entity_type = f.entity_type
+                  WHERE l.data_version=f.data_version AND l.entity_name = f.entity_name AND l.entity_type = f.entity_type
                     AND l.doc_id IN (SELECT doc_id FROM sample_docs)
                   OFFSET 0
               )
@@ -164,51 +155,7 @@ def load_entity_page(press, entity_type, entity_search="", frequent_first=True, 
 #---------------------------------------------------------------------------------------------------------
 @st.cache_data(ttl=600, max_entries=64, show_spinner=False)
 def load_article_page(press, after_doc_id, entity_type=None, selected_entity=None, search_text="", source_version=VISIBLE_SOURCE_VERSION):
-    if source_version not in SOURCE_LABELS:
-        raise ValueError('지원하지 않는 원본 버전입니다.')
-    # """기사·문장 ID 부분 검색과 개체 조건을 함께 적용해 기사 ID 순서로 조회한다."""
-    # 부분 검색에는 ner_document_search_indexes.sql의 GIN 인덱스를 사용한다.
-    # 후보를 강제 구체화하지 않아 첫 페이지의 LIMIT까지 인덱스 조회를 유지한다.
-    document_conditions = ["d.publisher = %s", "d.doc_id > %s"]
-    conditions = []
-    document_search, article_condition, search_params = sample_search_conditions(search_text, source_version)
-    document_conditions.append(document_search)
-    conditions.append(article_condition)
-    params = [press, after_doc_id, *search_params]
-    if entity_type or selected_entity:
-        location_conditions = ["l.doc_id = c.doc_id"]
-        if entity_type:
-            location_conditions.append("l.entity_type = %s")
-            params.append(entity_type)
-        if selected_entity:
-            location_conditions.extend(["l.entity_name = %s", "l.entity_type = %s"])
-            params.extend(selected_entity)
-        if source_version == VISIBLE_SOURCE_VERSION:
-            conditions.append(f"EXISTS (SELECT 1 FROM public.ner_entity_location l WHERE {' AND '.join(location_conditions)})")
-        else:
-            # 올패스 개체 캐시를 사용하지 않고 선택한 리뷰 원본에서 직접 확인.
-            del params[len(params) - (int(bool(entity_type)) + (2 if selected_entity else 0)):]
-            clause, entity_params = review_entity_condition(source_version, entity_type, selected_entity)
-            conditions.append(clause)
-            params.extend(entity_params)
-    params.append(PAGE_SIZE + 1)
-    with get_postgre_connect() as conn:
-        with conn.cursor() as cursor:
-            cursor.execute("SET TRANSACTION READ ONLY")
-            cursor.execute("SET LOCAL statement_timeout = '15s'")
-            rows = cursor.execute(
-                f"""
-                WITH candidates AS NOT MATERIALIZED (
-                    SELECT DISTINCT d.doc_id FROM (SELECT * FROM public.ner_documents WHERE data_version='{source_version}') d
-                    WHERE {" AND ".join(document_conditions)}
-                )
-                SELECT c.doc_id FROM candidates c
-                WHERE {" AND ".join(conditions)}
-                ORDER BY c.doc_id LIMIT %s
-                """,
-                params,
-            ).fetchall()
-    return rows[:PAGE_SIZE], len(rows) > PAGE_SIZE
+    return article_page(press,after_doc_id,entity_type,selected_entity,search_text,source_version,PAGE_SIZE)
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -272,7 +219,7 @@ def render_article_body(press, selected_doc_id, source_version, reviewer, entity
             st.info("조건에 맞는 기사가 없습니다.")
             return
         st.session_state.pop('unassigned_missing_article', None)
-        editable_source = is_review_admin(reviewer) and source_version == VISIBLE_SOURCE_VERSION
+        editable_source = is_review_admin(reviewer)
         if selected_entity:
             st.caption(f"강조: {selected_entity[0]} · {selected_entity[1]} · 전체 출현 {priority_entity['mention_count']:,}회")
         elif entity_type:
@@ -318,12 +265,12 @@ def render_article_body(press, selected_doc_id, source_version, reviewer, entity
 
 reviewer = authenticate_reviewer()
 source_version = selected_source()
-read_only_source = source_version != VISIBLE_SOURCE_VERSION
+review_source = source_version != VISIBLE_SOURCE_VERSION
 
 with st.container(border=True):
     st.markdown("**기사조회**")
-    if read_only_source:
-        st.caption("리뷰데이터1차 · 조회 전용")
+    if review_source:
+        st.caption(SOURCE_LABELS[source_version])
     st.caption("배정 여부와 관계없이 모든 원본 기사를 조회합니다.")
     st.caption("전체 문장에 최신 완료 결과를 반영합니다. 검수중 수정안은 완료 전까지 최종 반영문에 적용하지 않습니다.")
 article_state = get_article_list_state(("sample", source_version))
@@ -356,7 +303,10 @@ try:
     entity_type = None
     priority_entity = None
     try:
-        priority_entity = select_entity(press, entity_type, search_text, source_version)
+        if catalog_available(source_version):
+            priority_entity = select_entity(press, entity_type, search_text, source_version)
+        else:
+            st.sidebar.info('선택한 데이터의 개체명 목록이 아직 생성되지 않았습니다.')
     except Exception:
         st.sidebar.warning("개체명 목록 상태를 확인하지 못했습니다. 언론사와 기사 ID로 조회할 수 있습니다.")
     selected_entity = (priority_entity["entity_name"], priority_entity["entity_type"]) if priority_entity else None
@@ -394,14 +344,15 @@ try:
     with st.sidebar.container(key="unassigned_articles"):
         st.markdown("**기사 목록**")
         page_rows, has_next = load_article_page(press, starts[-1], entity_type, selected_entity, search_text, source_version)
-        article_ids = [row["doc_id"] for row in page_rows]
+        article_ids = [(row['doc_id'], row['data_version']) if review_source else row['doc_id'] for row in page_rows]
         #---------------------------------------------------------------------------------------------------------
         # 사이드바 - 조회할 기사 선택
         #---------------------------------------------------------------------------------------------------------
         selected_doc_id = None
         if article_ids:
             selection_key = "unassigned_article_" + hashlib.md5(repr((filter_key, starts[-1])).encode("utf-8")).hexdigest()
-            selected_doc_id = render_article_selector(article_ids, position, starts[-1], selection_key)
+            selected_doc_id = render_article_selector(article_ids, position, starts[-1], selection_key,
+                format_func=lambda value: f'{value[0]} · {value[1]}' if isinstance(value, tuple) else value)
         elif len(starts) > 1:
             starts.pop()
             st.rerun()
@@ -426,7 +377,10 @@ try:
     if selected_doc_id is None:
         st.info("조건에 맞는 기사가 없습니다.")
         st.stop()
-    render_article_body(press, selected_doc_id, source_version, reviewer, entity_type, selected_entity, priority_entity)
+    if review_source:
+        render_article_body(press, selected_doc_id[0], selected_doc_id[1], reviewer, entity_type, selected_entity, priority_entity)
+    else:
+        render_article_body(press, selected_doc_id, source_version, reviewer, entity_type, selected_entity, priority_entity)
 
 except Exception as exc:
     st.error(f"기사 조회 실패: {exc}")

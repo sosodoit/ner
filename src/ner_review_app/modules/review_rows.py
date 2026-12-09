@@ -16,6 +16,7 @@ from src.ner_review_app.modules.postgredb import get_review_read_connection as g
 @st.cache_data(ttl=3600, max_entries=64, show_spinner=False)
 def load_review_rows(query, params, cache_version=0):
     with get_postgre_connect() as conn:
+        conn.execute("SET LOCAL statement_timeout='30s'")
         # 언론사별 규모 차이를 반영해 느린 공통 실행계획 재사용 방지.
         return conn.execute(query, params, prepare=False).fetchall()
 

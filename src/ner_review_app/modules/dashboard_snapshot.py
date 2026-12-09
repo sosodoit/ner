@@ -5,7 +5,8 @@
 # * 설명: 검증 완료된 동일 시점의 집계 조회와 정합성 검사
 # ***************************************************
 from numbers import Integral
-from src.config.source_versions import VISIBLE_SOURCE_VERSION
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, selected_source_versions
+import json
 from src.ner_review_app.modules.source_access import require_source_access
 from pathlib import Path
 import subprocess
@@ -19,22 +20,32 @@ from src.config import get_postgre_connect
 
 
 JOB_LOCK = 'ner_review_dashboard_snapshot_refresh'
+AUTOMATIC_SCOPE_VERSION = 1
+SNAPSHOT_SCOPE_SQL = """AND (%s OR s.verification->'source_data_versions'=%s::jsonb)"""
+
+
+class DashboardSnapshotMissing(ValueError):
+    """선택 범위의 최초 집계가 아직 저장되지 않음."""
+
+
+def snapshot_scope_params(source):
+    return (source == VISIBLE_SOURCE_VERSION, json.dumps(list(selected_source_versions(source))))
 LATEST_REFRESH_STATUS_SQL = f"""(
-    SELECT CASE WHEN status='running' AND pg_try_advisory_xact_lock(hashtextextended('{JOB_LOCK}',0))
+    SELECT CASE WHEN status='running' AND pg_try_advisory_xact_lock(hashtextextended('{JOB_LOCK}:' || source_data_version,0))
                 THEN 'failed' ELSE status END
-    FROM public.ner_review_dashboard_refresh_log ORDER BY refresh_id DESC LIMIT 1
+    FROM public.ner_review_dashboard_refresh_log WHERE source_data_version=%s ORDER BY refresh_id DESC LIMIT 1
 )"""
 
 
 @st.cache_resource
 def _refresh_process():
-    return Lock(), {'process': None}
+    return Lock(), {}
 
 
-def dashboard_refresh_pending():
+def dashboard_refresh_pending(source_version=VISIBLE_SOURCE_VERSION):
     lock, state = _refresh_process()
     with lock:
-        process = state['process']
+        process = state.get(source_version)
         return process is not None and process.poll() is None
 
 
@@ -43,14 +54,14 @@ def request_dashboard_refresh(source_version=VISIBLE_SOURCE_VERSION):
     require_source_access(source_version)
     lock, state = _refresh_process()
     with lock:
-        process = state['process']
+        process = state.get(source_version)
         if process is not None and process.poll() is None:
             return False
         with get_postgre_connect() as connection:
             connection.execute('SET TRANSACTION READ ONLY')
             connection.execute("SET LOCAL statement_timeout='3s'")
             acquired = connection.execute(
-                'SELECT pg_try_advisory_lock(hashtextextended(%s,0))', (JOB_LOCK,)
+                'SELECT pg_try_advisory_lock(hashtextextended(%s,0))', (JOB_LOCK + ':' + source_version,)
             ).fetchone()[0]
             # 연결 종료 시 임시로 획득한 세션 잠금 해제. 최종 실행 잠금은 집계 프로세스가 획득.
             if not acquired:
@@ -60,8 +71,8 @@ def request_dashboard_refresh(source_version=VISIBLE_SOURCE_VERSION):
             executable = executable.with_name('pythonw.exe')
         if not executable.is_file():
             raise FileNotFoundError('백그라운드 집계용 Python 실행 파일이 없습니다.')
-        state['process'] = subprocess.Popen(
-            [str(executable), '-X', 'utf8', '-m', 'src.postgresql.insert.ner_review_dashboard_snapshot', '--refresh', '--source-version', source_version],
+        state[source_version] = subprocess.Popen(
+            [str(executable), '-X', 'utf8', '-m', 'src.postgresql.insert.ner_review_dashboard_snapshot', '--wait', '--refresh', '--source-version', source_version],
             cwd=Path(__file__).resolve().parents[3], stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, close_fds=True,
             creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
@@ -79,9 +90,10 @@ def load_dashboard_refresh_state(source_version=VISIBLE_SOURCE_VERSION):
             (SELECT s.snapshot_id FROM public.ner_review_dashboard_snapshot s
              JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
              WHERE s.schema_version=1 AND l.status='succeeded'
-              AND s.verification->>'source_data_version'=%s ORDER BY s.snapshot_id DESC LIMIT 1),
+              AND s.verification->>'source_data_version'=%s {SNAPSHOT_SCOPE_SQL}
+              ORDER BY s.snapshot_id DESC LIMIT 1),
             {LATEST_REFRESH_STATUS_SQL}
-        """, (source_version,)).fetchone()
+        """, (source_version, *snapshot_scope_params(source_version), source_version)).fetchone()
     return {'snapshot_id': row[0], 'status': row[1]}
 
 
@@ -116,21 +128,30 @@ DASHBOARD_SENTENCE_COLUMNS = [
 ]
 
 
-@st.cache_data(ttl=15, max_entries=4, show_spinner=False)
+@st.cache_data(ttl=15, max_entries=32, show_spinner=False)
 def _load_dashboard_snapshot(source_version):
     """정상 완료된 한 스냅샷의 모든 표를 함께 조회한다. 원천 집계는 실행하지 않는다."""
     with get_postgre_connect() as connection:
         connection.execute('SET TRANSACTION READ ONLY')
         connection.execute("SET LOCAL statement_timeout='3s'")
+        present = connection.execute('''SELECT EXISTS (
+            SELECT 1 FROM unnest(%s::text[]) AS v(version)
+            WHERE (SELECT d.doc_id FROM public.ner_documents d
+                   WHERE d.data_version=v.version
+                   ORDER BY d.doc_id,d.sentence_id LIMIT 1) IS NOT NULL)
+        ''', (list(selected_source_versions(source_version)),)).fetchone()[0]
+        if not present:
+            return {'empty': True}
         row = connection.execute(f"""SELECT s.snapshot_id,s.source_as_of,s.completed_at,s.payload,s.verification,
                 {LATEST_REFRESH_STATUS_SQL}
             FROM public.ner_review_dashboard_snapshot s
             JOIN public.ner_review_dashboard_refresh_log l USING(refresh_id)
             WHERE s.schema_version=1 AND l.status='succeeded'
               AND s.verification->>'source_data_version'=%s
-            ORDER BY s.snapshot_id DESC LIMIT 1""", (source_version,)).fetchone()
+              {SNAPSHOT_SCOPE_SQL}
+            ORDER BY s.snapshot_id DESC LIMIT 1""", (source_version, source_version, *snapshot_scope_params(source_version))).fetchone()
     if row is None:
-        raise ValueError('사용 가능한 검수현황 집계가 없습니다. 초기 집계가 필요합니다.')
+        raise DashboardSnapshotMissing('선택한 데이터 범위의 초기 집계가 아직 없습니다.')
     snapshot_id, source_as_of, completed_at, payload, verification, refresh_status = row
     if not all(verification.get(key) is True for key in ('source_checks', 'detail_checks', 'roundtrip_checks')):
         raise ValueError('정합성 검증이 완료되지 않은 집계입니다.')
@@ -149,6 +170,8 @@ def _load_dashboard_snapshot(source_version):
     if verification.get('row_counts') != {name: len(frame) for name, frame in data.items()}:
         raise ValueError('저장된 집계의 행 수가 검증 기록과 다릅니다.')
     validate_snapshot(data)
+    if verification.get('automatic_scope_version') == AUTOMATIC_SCOPE_VERSION:
+        validate_automatic_counts(data['dashboard_summary'])
     data['snapshot'] = {
         'snapshot_id': snapshot_id, 'source_as_of': source_as_of,
         'completed_at': completed_at, 'refresh_status': refresh_status,
@@ -163,6 +186,14 @@ def load_dashboard_snapshot(source_version=VISIBLE_SOURCE_VERSION):
 
 
 load_dashboard_snapshot.clear = _load_dashboard_snapshot.clear
+
+
+def validate_automatic_counts(frame):
+    if not (
+        (frame.automatic_count == frame.automatic_completed_count + frame.automatic_pending_count)
+        & (frame.automatic_sentences == frame.automatic_completed_sentences + frame.automatic_pending_sentences)
+    ).all():
+        raise ValueError('자동검수 대상과 완료·미완료 기사·문장 합계가 일치하지 않습니다.')
 
 
 def validate_snapshot(data):
@@ -252,4 +283,13 @@ def validate_snapshot(data):
     if not ((details.completed_sentences <= details.target_sentences)
             & (details.target_sentences <= details.assigned_sentences)).all():
         raise ValueError('방식별 대상·완료 문장 수 범위가 올바르지 않습니다.')
+    if '자동수정' in set(data['method_details'].review_method):
+        automatic = data['method_details'].query("review_method == '자동수정'").set_index('press')
+        for method_column,dashboard_column in (
+            ('target_count','automatic_count'),('completed_count','automatic_completed_count'),
+            ('target_sentences','automatic_sentences'),('completed_sentences','automatic_completed_sentences'),
+        ):
+            pd.testing.assert_series_equal(
+                automatic[method_column].reindex(dashboard.index,fill_value=0),dashboard[dashboard_column],
+                check_names=False,check_dtype=False)
 

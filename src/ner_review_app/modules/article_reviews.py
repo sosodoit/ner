@@ -5,8 +5,8 @@
 # * 설명: 전체 원문에 완료 결과 반영, 진행 상태 표시, 관리자 수정
 # ***************************************************
 import re
-from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, visible_version_sql
-from src.ner_review_app.modules.source_access import require_source_access
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version, source_version_sql
+from src.ner_review_app.modules.source_access import require_source_access, require_review_write
 from src.ner_review_app.modules.postgredb import get_review_read_connection as get_postgre_connect
 from src.ner_review_app.modules.reviewer_auth import is_review_admin
 from src.ner_review_app.modules.review_snapshot import save_human_review
@@ -84,14 +84,12 @@ def load_article_view(press, doc_id, sentence_id=None, selected_source=VISIBLE_S
             ORDER BY sentence_id''',(selected_source,*article_key)).fetchall()
         if not documents:
             return []
-        reviews = []
-        if selected_source == VISIBLE_SOURCE_VERSION:
-            queries = [f'''SELECT '{storage}' AS storage,data_version,press,doc_id,sentence_id,
-                    original_form,modified_form,review_method,review_status,is_modified,assignee,updated_at,
-                    xmin::text AS row_version FROM public.{table}
-                WHERE press=%s AND doc_id=%s{sentence_filter} AND {visible_version_sql('data_version')}
-                ''' for storage,table in [('human','ner_human_review'),('add','ner_human_review_add')]]
-            reviews = conn.execute(' UNION ALL '.join(queries),article_key * len(queries)).fetchall()
+        queries = [f'''SELECT '{storage}' AS storage,data_version,press,doc_id,sentence_id,
+                original_form,modified_form,review_method,review_status,is_modified,assignee,updated_at,
+                xmin::text AS row_version FROM public.{table}
+            WHERE press=%s AND doc_id=%s{sentence_filter} AND {source_version_sql('data_version')}=%s
+            ''' for storage,table in [('human','ner_human_review'),('add','ner_human_review_add')]]
+        reviews = conn.execute(' UNION ALL '.join(queries),(*article_key, selected_source) * len(queries)).fetchall()
 
     snapshots = {row['sentence_id']: dict(documents={row['data_version']:row['row_version']}, human={}, add={})
                  for row in documents}
@@ -104,9 +102,6 @@ def load_article_view(press, doc_id, sentence_id=None, selected_source=VISIBLE_S
         by_sentence.setdefault(sid,[]).append(row)
     result = [resolve_sentence(row,by_sentence.get(row['sentence_id'],[]),snapshots[row['sentence_id']])
               for row in documents]
-    if selected_source != VISIBLE_SOURCE_VERSION:
-        for row in result:
-            row['editable'] = False
     result.sort(key=lambda row: tuple(
         (0,int(part)) if part.isdigit() else (1,part)
         for part in row['sentence_id'].split('.')
@@ -115,8 +110,7 @@ def load_article_view(press, doc_id, sentence_id=None, selected_source=VISIBLE_S
 
 
 def save_article_sentence(row, form, reviewer, no_issue=False):
-    if row.get('data_version') != VISIBLE_SOURCE_VERSION:
-        raise PermissionError('리뷰데이터1차는 조회 전용입니다.')
+    require_review_write(row['data_version'], reviewer)
     if not is_review_admin(reviewer):
         raise ValueError('기사조회 전체 편집 권한이 없습니다.')
     if not row['editable']:

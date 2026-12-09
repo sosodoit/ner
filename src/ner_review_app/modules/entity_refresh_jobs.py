@@ -5,12 +5,12 @@
 # * 설명: 대기 현황, 기사별 커밋, 단일 실행 및 DB 응답 기반 속도 조절
 # ***************************************************
 import json
-from src.config.source_versions import visible_version_sql
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, source_version_sql, selected_source_versions
 import time
 import streamlit as st
 from psycopg.errors import DeadlockDetected, LockNotAvailable, QueryCanceled, SerializationFailure
 
-from src.ner_review_app.modules.entity_catalog import check_admin_password, refresh_article
+from src.ner_review_app.modules.entity_catalog import check_admin_password, check_catalog_source, refresh_article
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 
 
@@ -24,14 +24,14 @@ CHANGES_SQL = f"""
                jsonb_build_array('human',data_version,sentence_id)::text AS state_key,
                md5(jsonb_build_array(original_form,modified_form,updated_at)::text) AS state_value
         FROM public.ner_human_review
-        WHERE {visible_version_sql('data_version')} AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
+        WHERE {source_version_sql('data_version')}=%s AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
           AND (%s::text IS NULL OR press=%s)
         UNION ALL
         SELECT press,doc_id,sentence_id,updated_at,
                jsonb_build_array('add',data_version,sentence_id)::text,
                md5(jsonb_build_array(original_form,modified_form,updated_at)::text)
         FROM public.ner_human_review_add
-        WHERE {visible_version_sql('data_version')} AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
+        WHERE {source_version_sql('data_version')}=%s AND review_status='완료' AND is_modified AND updated_at IS NOT NULL
           AND (%s::text IS NULL OR press=%s)
     )
 """
@@ -43,32 +43,34 @@ def tracking_ready(conn):
           AND column_name IN ('source_state','source_press')""").fetchone()['ready']
 
 
-def pending_query(conn, press=None):
-    params = [press] * 4
+def pending_query(conn, press=None, source_version=VISIBLE_SOURCE_VERSION):
+    check_catalog_source(source_version)
+    params = [source_version, source_version, press, press, source_version, press, press]
+    prefix = "WITH logs AS (SELECT * FROM public.ner_entity_refresh_log WHERE data_version=%s), "
     if not tracking_ready(conn):
-        return 'WITH ' + CHANGES_SQL + """, pending AS (
+        return prefix + CHANGES_SQL + """, pending AS (
             SELECT c.press,c.doc_id,MAX(c.updated_at) AS changed_at,
                    COUNT(DISTINCT c.sentence_id) AS sentence_count
-            FROM changes c LEFT JOIN public.ner_entity_refresh_log l USING(doc_id)
+            FROM changes c LEFT JOIN logs l USING(doc_id)
             WHERE l.refreshed_at IS NULL OR l.refreshed_at<c.updated_at
             GROUP BY c.press,c.doc_id
         ) """, params
     params.extend([press, press])
     # 기존 이력의 대기 문장 수를 한 번에 집계한다. 기사마다 changes 전체를 다시 읽지 않는다.
-    return 'WITH ' + CHANGES_SQL + """, states AS (
+    return prefix + CHANGES_SQL + """, states AS (
         SELECT r.press,r.doc_id,MAX(r.updated_at) AS changed_at,
                jsonb_object_agg(r.state_key,r.state_value) AS source_state,
                COUNT(DISTINCT r.sentence_id) FILTER (
                    WHERE l.source_state IS NULL
                      AND (l.refreshed_at IS NULL OR r.updated_at>l.refreshed_at)
                ) AS legacy_sentence_count
-        FROM changes r LEFT JOIN public.ner_entity_refresh_log l USING(doc_id)
+        FROM changes r LEFT JOIN logs l USING(doc_id)
         GROUP BY r.press,r.doc_id
     ), compared AS (
         SELECT COALESCE(s.press,l.source_press) AS press,COALESCE(s.doc_id,l.doc_id) AS doc_id,
                s.changed_at,COALESCE(s.source_state,'{}'::jsonb) AS current_state,
                l.source_state AS previous_state,l.refreshed_at,s.legacy_sentence_count
-        FROM states s FULL JOIN public.ner_entity_refresh_log l USING(doc_id)
+        FROM states s FULL JOIN logs l USING(doc_id)
         WHERE (%s::text IS NULL OR COALESCE(s.press,l.source_press)=%s)
           AND (s.doc_id IS NOT NULL OR l.source_state IS NOT NULL)
     ), pending AS (
@@ -89,43 +91,59 @@ def pending_query(conn, press=None):
 
 
 @st.cache_data(ttl=30, max_entries=32, show_spinner=False)
-def load_pending_summary(press=None):
+def load_pending_summary(press=None, source_version=VISIBLE_SOURCE_VERSION):
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
         conn.execute("SET LOCAL statement_timeout='20s'")
-        query, params = pending_query(conn, press)
-        return conn.execute(query + '''SELECT press,COUNT(*) AS article_count,
-            SUM(sentence_count)::bigint AS sentence_count FROM pending GROUP BY press ORDER BY press
-        ''', params).fetchall()
+        totals = {}
+        for source in selected_source_versions(source_version):
+            query, params = pending_query(conn, press, source)
+            for row in conn.execute(query + '''SELECT press,COUNT(*) AS article_count,
+                SUM(sentence_count)::bigint AS sentence_count FROM pending GROUP BY press ORDER BY press
+            ''', params).fetchall():
+                current = totals.setdefault(row['press'], dict(press=row['press'],article_count=0,sentence_count=0))
+                current['article_count'] += row['article_count']
+                current['sentence_count'] += row['sentence_count']
+        return [totals[key] for key in sorted(totals)]
 
 
-def load_refresh_preview(press, limit=100):
+def load_refresh_preview(press, limit=100, source_version=VISIBLE_SOURCE_VERSION):
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
         conn.execute("SET LOCAL statement_timeout='20s'")
-        query, params = pending_query(conn, press)
+        query, params = pending_query(conn, press, source_version)
         return conn.execute(query + '''SELECT doc_id,changed_at,sentence_count FROM pending
             ORDER BY changed_at DESC NULLS LAST,doc_id LIMIT %s''', [*params,limit]).fetchall()
 
 
-def capture_source_state(conn, doc_id):
+def capture_source_state(conn, doc_id, source_version=VISIBLE_SOURCE_VERSION):
+    check_catalog_source(source_version)
     rows = conn.execute('WITH ' + CHANGES_SQL + '''
         SELECT state_key,state_value FROM changes WHERE doc_id=%s
-    ''', [None,None,None,None,doc_id]).fetchall()
+    ''', [source_version,None,None,source_version,None,None,doc_id]).fetchall()
     return {r['state_key']:r['state_value'] for r in rows}
 
 
-def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None):
+def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None, source_version=VISIBLE_SOURCE_VERSION):
     """실행 시점의 대상만 처리한다. 각 기사 커밋 후 잠금을 풀고 DB 응답에 맞춰 쉰다."""
+    check_catalog_source(source_version)
     if not check_admin_password(password):
         raise ValueError('관리 비밀번호가 올바르지 않습니다.')
     result = dict(completed=0, failures=[], total=0, mentions=0)
     batch_size, pause = 25, 0.1
     with get_postgre_connect() as conn:
         conn.autocommit = True
-        if not conn.execute('SELECT pg_try_advisory_lock(hashtext(%s)) AS locked', (JOB_LOCK,)).fetchone()['locked']:
+        if not conn.execute('SELECT pg_try_advisory_lock_shared(hashtext(%s)) AS locked', (JOB_LOCK,)).fetchone()['locked']:
             raise ValueError('다른 개체명 재집계 작업이 진행 중입니다. 완료 후 실행하세요.')
+        source_lock = JOB_LOCK + ':' + source_version
+        source_locked = False
         try:
+            source_locked = conn.execute('SELECT pg_try_advisory_lock(hashtext(%s)) AS locked', (source_lock,)).fetchone()['locked']
+            if not source_locked:
+                raise ValueError('선택 버전의 목록 생성 또는 재집계 작업이 진행 중입니다.')
+            progress = conn.execute("SELECT status FROM public.ner_entity_build_progress WHERE data_version=%s AND job_name='ner_entity_mentions_full'", (source_version,)).fetchone()
+            if progress and progress['status'] != 'completed':
+                raise ValueError('중단된 전체 목록 생성을 먼저 재개해 완료하세요.')
             if not tracking_ready(conn):
                 with conn.transaction():
                     conn.execute("SET LOCAL lock_timeout='1s'")
@@ -136,11 +154,11 @@ def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None)
                 conn.execute("SET LOCAL statement_timeout='30s'")
                 if doc_id is not None:
                     conn.execute('''CREATE TEMP TABLE catalog_refresh_queue ON COMMIT PRESERVE ROWS AS
-                        SELECT DISTINCT doc_id FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') WHERE doc_id=%s''',(doc_id,))
+                        SELECT DISTINCT doc_id FROM public.ner_documents WHERE data_version=%s AND publisher=%s AND doc_id=%s''',(source_version,press,doc_id))
                     if not conn.execute('SELECT COUNT(*) AS n FROM catalog_refresh_queue').fetchone()['n']:
                         raise ValueError('원본 기사에 없는 기사 ID입니다.')
                 else:
-                    query, params = pending_query(conn, press)
+                    query, params = pending_query(conn, press, source_version)
                     suffix = ' ORDER BY changed_at DESC NULLS LAST,doc_id' + (' LIMIT %s' if limit is not None else '')
                     if limit is not None:
                         params.append(limit)
@@ -164,14 +182,14 @@ def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None)
                                 conn.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
                                 conn.execute("SET LOCAL lock_timeout='500ms'")
                                 conn.execute("SET LOCAL statement_timeout='10s'")
-                                state = capture_source_state(conn,current)
+                                state = capture_source_state(conn,current,source_version)
                                 previous = conn.execute('''SELECT source_state FROM public.ner_entity_refresh_log
-                                    WHERE doc_id=%s''',(current,)).fetchone()
+                                    WHERE data_version=%s AND doc_id=%s''',(source_version,current)).fetchone()
                                 count = refresh_article(current,password,connection=conn,
-                                    allow_unmodified=bool(previous and previous['source_state'] is not None))
+                                    allow_unmodified=bool(previous and previous['source_state'] is not None), source_version=source_version)
                                 conn.execute('''UPDATE public.ner_entity_refresh_log SET source_state=%s::jsonb,
-                                    source_press=(SELECT publisher FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') WHERE doc_id=%s LIMIT 1)
-                                    WHERE doc_id=%s''',(json.dumps(state,ensure_ascii=False),current,current))
+                                    source_press=(SELECT publisher FROM public.ner_documents WHERE data_version=%s AND doc_id=%s LIMIT 1)
+                                    WHERE data_version=%s AND doc_id=%s''',(json.dumps(state,ensure_ascii=False),source_version,current,source_version,current))
                             result['completed'] += 1
                             result['mentions'] += count
                             break
@@ -208,5 +226,7 @@ def refresh_press(press, password, *, limit=None, doc_id=None, on_progress=None)
                 try:
                     conn.execute('DROP TABLE IF EXISTS pg_temp.catalog_refresh_queue')
                 finally:
-                    conn.execute('SELECT pg_advisory_unlock(hashtext(%s))',(JOB_LOCK,))
+                    if source_locked:
+                        conn.execute('SELECT pg_advisory_unlock(hashtext(%s))',(source_lock,))
+                    conn.execute('SELECT pg_advisory_unlock_shared(hashtext(%s))',(JOB_LOCK,))
     return result

@@ -17,15 +17,20 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from src.ner_review_app.modules.entity_catalog import (
     catalog_ready,
+    catalog_build_status,
+    catalog_available,
     check_admin_password,
     load_catalog_page,
     load_catalog_presses,
     load_locations,
     prepare_catalog,
 )
-from src.config.source_versions import visible_version_sql
+from src.config.source_versions import SOURCE_LABELS, source_version_sql, selected_source_versions, VISIBLE_SOURCE_VERSION
+from src.ner_review_app.modules.source_access import selected_source
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.entity_refresh_jobs import load_pending_summary, refresh_press
+
+source_version = selected_source()
 
 
 def run_catalog_refresh(press, password, *, limit=None, doc_id=None):
@@ -34,7 +39,26 @@ def run_catalog_refresh(press, password, *, limit=None, doc_id=None):
         progress.progress(processed / total if total else 1.0,
             text=f'{processed:,} / {total:,}기사 · 완료 {completed:,} · 실패 {failed:,} · DB 응답에 따라 속도 조절 중')
     try:
-        result = refresh_press(press,password,limit=limit,doc_id=doc_id,on_progress=update)
+        versions = list(selected_source_versions(source_version))
+        if doc_id:
+            with get_postgre_connect() as connection:
+                connection.execute('SET TRANSACTION READ ONLY')
+                versions = [row['data_version'] for row in connection.execute(
+                    'SELECT DISTINCT data_version FROM public.ner_documents WHERE data_version=ANY(%s) AND publisher=%s AND doc_id=%s',
+                    (versions,press,doc_id)).fetchall()]
+            if not versions:
+                raise ValueError('선택한 데이터에 없는 기사입니다.')
+        result = dict(completed=0,failures=[],total=0,mentions=0)
+        remaining = limit
+        for version in versions:
+            part = refresh_press(press,password,limit=remaining,doc_id=doc_id,on_progress=update,source_version=version)
+            for field in ('completed','total','mentions'):
+                result[field] += part[field]
+            result['failures'].extend(part['failures'])
+            if remaining is not None:
+                remaining -= part['total']
+                if remaining <= 0:
+                    break
     except Exception as exc:
         st.error(f'재집계 실행 실패: {exc}')
         return
@@ -50,28 +74,29 @@ def run_catalog_refresh(press, password, *, limit=None, doc_id=None):
 # 기능 - 수정완료 기사의 언론사 조회
 #---------------------------------------------------------------------------------------------------------
 @st.cache_data(ttl=3600, show_spinner=False)
-def load_review_presses():
+def load_review_presses(source_version):
     with get_postgre_connect() as conn:
         with conn.cursor() as cursor:
             cursor.execute("SET TRANSACTION READ ONLY")
             rows = cursor.execute(
                 f"""
                 SELECT DISTINCT press FROM public.ner_human_review
-                WHERE {visible_version_sql('data_version')}
+                WHERE {source_version_sql('data_version')} = ANY(%s)
                   AND review_status = '완료' AND is_modified
                 UNION
                 SELECT DISTINCT press FROM public.ner_human_review_add
-                WHERE {visible_version_sql('data_version')}
+                WHERE {source_version_sql('data_version')} = ANY(%s)
                   AND review_status = '완료' AND is_modified
                 ORDER BY press
-                """
+                """,
+                (list(selected_source_versions(source_version)), list(selected_source_versions(source_version))),
             ).fetchall()
     return [row["press"] for row in rows]
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_catalog_press_options():
-    return load_catalog_presses()
+def load_catalog_press_options(source_version):
+    return load_catalog_presses(source_version)
 
 
 #---------------------------------------------------------------------------------------------------------
@@ -79,6 +104,7 @@ def load_catalog_press_options():
 #---------------------------------------------------------------------------------------------------------
 with st.container(border=True):
     st.markdown("**개체명 목록**")
+    st.caption(SOURCE_LABELS[source_version])
     # st.caption("개체명 빈도와 출현 위치를 페이지 단위로 조회합니다.")
 setup_message = st.session_state.pop("catalog_setup_message", None)
 if setup_message:
@@ -113,6 +139,10 @@ if not ready:
 #---------------------------------------------------------------------------------------------------------
 # 본문 - 탭 구성
 #---------------------------------------------------------------------------------------------------------
+if not catalog_available(source_version):
+    st.info('선택한 데이터의 개체명 목록이 아직 생성되지 않았습니다.')
+    st.stop()
+
 catalog_tab, refresh_tab = st.tabs(["개체명 조회", "수정완료 기사 재집계"], key='entity_catalog_tab', on_change='rerun')
 
 if catalog_tab.open:
@@ -122,7 +152,7 @@ if catalog_tab.open:
         #---------------------------------------------------------------------------------------------------------
         try:
             catalog_press = st.selectbox(
-                "언론사", [None, *load_catalog_press_options()],
+                "언론사", [None, *load_catalog_press_options(source_version)],
                 format_func=lambda value: "전체 언론사" if value is None else value,
                 key="catalog_press",
             )
@@ -132,10 +162,12 @@ if catalog_tab.open:
         entity_search = st.text_input("개체명 · 분류 검색", placeholder="개체명 또는 분류의 일부 입력").strip()
         entity_type = st.selectbox("분류", ["전체", "PS", "LC", "OG", "AF", "DT", "EV"])
         if (
-            st.session_state.get("catalog_search") != entity_search
+            st.session_state.get("catalog_source_version") != source_version
+            or st.session_state.get("catalog_search") != entity_search
             or st.session_state.get("catalog_entity_type") != entity_type
             or st.session_state.get("catalog_selected_press") != catalog_press
         ):
+            st.session_state["catalog_source_version"] = source_version
             st.session_state["catalog_search"] = entity_search
             st.session_state["catalog_entity_type"] = entity_type
             st.session_state["catalog_selected_press"] = catalog_press
@@ -149,7 +181,7 @@ if catalog_tab.open:
             rows = load_catalog_page(
                 starts[-1], entity_search, 51,
                 entity_type=None if entity_type == "전체" else entity_type,
-                press_id=catalog_press,
+                press_id=catalog_press, source_version=source_version,
             )
             visible = rows[:50]
             st.dataframe(
@@ -183,7 +215,7 @@ if catalog_tab.open:
                 )
                 entity = visible[selected]
                 entity_key = (entity["entity_name"], entity["entity_type"])
-                location_key = (catalog_press, *entity_key)
+                location_key = (source_version, catalog_press, *entity_key)
                 if st.session_state.get("catalog_location_entity") != location_key:
                     st.session_state["catalog_location_entity"] = location_key
                     st.session_state["catalog_location_starts"] = [None]
@@ -191,11 +223,12 @@ if catalog_tab.open:
                 #---------------------------------------------------------------------------------------------------------
                 # 개체명 조회 - 출현 위치 목록 표시
                 #---------------------------------------------------------------------------------------------------------
-                locations = load_locations(*entity_key, location_starts[-1], 51, press_id=catalog_press)
+                locations = load_locations(*entity_key, location_starts[-1], 51, press_id=catalog_press, source_version=source_version)
                 # st.caption(f"출현 위치 {len(location_starts)}페이지")
                 st.dataframe(
                     pd.DataFrame(locations[:50]).rename(columns={
                         "press_id": "언론사", "file_id": "파일ID", "doc_id": "기사ID",
+                        "data_version": "데이터버전",
                         "paragraph_id": "문단ID", "sentence_id": "문장ID", "mention_count": "출현빈도",
                     }),
                     hide_index=True,
@@ -211,13 +244,16 @@ if catalog_tab.open:
                 with location_next.container(horizontal=True, horizontal_alignment="right"):
                     if st.button("다음", disabled=len(locations) <= 50):
                         last = locations[49]
-                        location_starts.append((last["doc_id"], last["sentence_id"]))
+                        location_starts.append((last["doc_id"], last["sentence_id"], last['data_version']))
                         st.rerun()
         except Exception as exc:
             st.error(f"개체명 조회 실패: {exc}")
 
 if refresh_tab.open:
     with refresh_tab:
+        if catalog_build_status(source_version) not in (None, "completed"):
+            st.info("선택한 데이터의 전체 개체명 목록 생성을 완료한 후 재집계할 수 있습니다.")
+            st.stop()
         #---------------------------------------------------------------------------------------------------------
         # 기사 재집계 - 처리 기준 안내 및 이전 결과 표시
         #---------------------------------------------------------------------------------------------------------
@@ -239,11 +275,11 @@ if refresh_tab.open:
         try:
             summary = None
             try:
-                summary = load_pending_summary()
+                summary = load_pending_summary(source_version=source_version)
             except Exception as exc:
                 st.warning(f'전체 대기 현황 조회 실패: {exc} · 선택 언론사의 현황은 별도로 조회합니다.')
             summary_by_press = {r['press']:r for r in summary or []}
-            presses = sorted(set(load_review_presses()) | {p for p in summary_by_press if p})
+            presses = sorted(set(load_review_presses(source_version)) | {p for p in summary_by_press if p})
             if not presses:
                 st.info("수정완료된 검수 문장이 없습니다.")
             else:
@@ -260,7 +296,7 @@ if refresh_tab.open:
                 selected_summary = summary_by_press.get(press,{}) if summary is not None else None
                 if selected_summary is None:
                     try:
-                        selected_summary = next(iter(load_pending_summary(press)), {})
+                        selected_summary = next(iter(load_pending_summary(press, source_version)), {})
                     except Exception as exc:
                         st.warning(f'선택 언론사 대기 현황 조회 실패: {exc}')
                 article_count = int(selected_summary.get('article_count',0)) if selected_summary is not None else None

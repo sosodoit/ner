@@ -7,29 +7,41 @@
 import streamlit as st
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_targets import HUMAN_REVIEW_METHOD, REVIEW_SCOPE_CTES
-from src.ner_review_app.modules.auto_validation import VALIDATION_CTE
+from src.ner_review_app.modules.review_targets import METHOD_SCOPE_CTES, METHOD_TARGET_ROWS_CTE
+from src.ner_review_app.modules.auto_validation import validation_source
+from src.ner_review_app.modules.automatic_review_scope import automatic_status_ctes
+from src.ner_review_app.modules.reviewer_auth import ALL_REVIEWERS
+from src.ner_review_app.modules.source_access import scope_selected_review_sql, selected_review_versions
+from src.config.source_versions import source_version
 
 
-def review_article_complete(press, doc_id, reviewer, method):
-    source = 'human_review_sentences' if method == HUMAN_REVIEW_METHOD else 'review_sentences'
-    params = [press, None, doc_id, reviewer, method]
+def review_article_complete(press, doc_id, reviewer, method, version=None):
+    owner = None if reviewer == '김소희' else reviewer
+    versions = None
+    if version:
+        versions = [v for v in selected_review_versions(press) if source_version(v)==source_version(version)]
+    scope = scope_selected_review_sql(METHOD_SCOPE_CTES) if version else METHOD_SCOPE_CTES
+    targets = scope_selected_review_sql(METHOD_TARGET_ROWS_CTE) if version else METHOD_TARGET_ROWS_CTE
+    params = [press, versions, doc_id, owner, owner, method]
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
-        row = conn.execute(f'''WITH {REVIEW_SCOPE_CTES}
+        row = conn.execute(f'''WITH {scope}, {targets}
             SELECT COUNT(*) > 0 AND BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
-            FROM {source} WHERE assignee = %s AND review_method = %s
+            FROM method_target_rows WHERE (%s::text IS NULL OR assignee=%s) AND review_method = %s
         ''', params).fetchone()
     return bool(row['completed'])
 
 
 def validation_article_complete(press, doc_id, reviewer, storage):
+    query, params = validation_source(ALL_REVIEWERS if reviewer == '김소희' else reviewer)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
-        row = conn.execute(VALIDATION_CTE + '''
-            SELECT COUNT(*) > 0 AND BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
-            FROM validation WHERE press=%s AND doc_id=%s AND (%s::text IS NULL OR storage=%s)
-        ''', [reviewer, reviewer, press, doc_id, storage, storage]).fetchone()
-    return bool(row['completed'])
+        row = conn.execute(query + f''', selected_validation AS (
+            SELECT * FROM validation WHERE press=%s AND doc_id=%s AND (%s::text IS NULL OR storage=%s)
+        ), {automatic_status_ctes('selected_validation')}
+            SELECT completed FROM automatic_articles
+        ''', [*params, press, doc_id, storage, storage]).fetchone()
+    return bool(row and row['completed'])
 
 
 def select_after_completion(article_ids, position, page, key):

@@ -32,7 +32,7 @@ def remember_article_filters(state, keys):
 #---------------------------------------------------------------------------------------------------------
 # 화면 - 페이지별 기사 선택 복원 및 선택 목록 표시
 #---------------------------------------------------------------------------------------------------------
-def render_article_selector(article_ids, position, page, key):
+def render_article_selector(article_ids, position, page, key, format_func=str):
     selections = position.setdefault("selections", {})
     selection = selections.get(page, {})
     saved_id = selection.get("doc_id")
@@ -44,6 +44,7 @@ def render_article_selector(article_ids, position, page, key):
         st.session_state[key] = article_ids[index]
     selected_id = st.radio(
         "기사 선택", article_ids, key=key,
+        format_func=format_func,
         label_visibility="collapsed",
         on_change=lambda: position.update(active_doc_id=st.session_state[key], active_page=page),
     )

@@ -12,6 +12,7 @@ from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data, load_method_data
 from src.ner_review_app.modules.review_snapshot import lock_and_check, advance_snapshot, invalidate_sentence, snapshot_expression
+from src.ner_review_app.modules.source_access import require_review_write
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -79,6 +80,7 @@ def load_added_review_sentences(press, doc_id, version=None):
 
 def save_added_review(row, modified_form, status, reviewer, *, allow_insert=False, operation='추가검수 수정', assigned_only=False):
     """조회 시점의 행만 갱신하여 다른 담당자·자동처리의 변경 덮어쓰기 방지."""
+    require_review_write(row['data_version'], reviewer)
     if status not in ("완료", "미완료"):
         raise ValueError("검수 상태를 확인하세요.")
     if not reviewer or not isinstance(modified_form, str):

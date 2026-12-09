@@ -9,6 +9,25 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+# 실행 중 코드를 갱신한 경우 Streamlit에 남아 있는 이전 설정을 먼저 교체한다.
+# 세션과 검수 입력은 유지하며, 관련 SQL 상수도 같은 설정으로 다시 구성한다.
+import importlib
+from src.config import source_versions as source_versions_config
+
+if (not hasattr(source_versions_config, 'REVIEW_ALL_VERSION')
+        or not hasattr(source_versions_config, 'response_press_sql')
+        or source_versions_config.DERIVED_SOURCE_VERSIONS.get('20261208_191642_경기일보') != 'review_ner_tagged_2'
+        or source_versions_config.DERIVED_SOURCE_VERSIONS.get('20261208_191312_강원일보') != 'review_ner_tagged_1.1'):
+    importlib.reload(source_versions_config)
+    for module_name in (
+        'source_access', 'review_targets', 'automatic_review_scope',
+        'dashboard_snapshot', 'review_statistics', 'entity_catalog',
+        'review_source_data', 'article_reviews', '_article_list_state',
+    ):
+        cached_module = sys.modules.get(f'src.ner_review_app.modules.{module_name}')
+        if cached_module is not None:
+            importlib.reload(cached_module)
+
 
 st.set_page_config(
     page_title="NER 검수",
@@ -154,14 +173,39 @@ if assignee:
             "로그아웃", key="reviewer_logout", type="tertiary",
             help="로그인 정보를 해제하고 홈으로 이동합니다.", on_click=logout_reviewer,
         )
-active_source = render_source_selector(assignee)
+
 
 # 왼쪽 사이드바 메뉴 구성
 navigation = st.navigation(pages, position="sidebar")
 if st.session_state.pop("logout_requested", False):
     st.switch_page(pages[0])
 
-if active_source != 'all_pass_ner_tagged_5' and navigation.title not in ('홈','검수현황','기사조회'):
-    st.info('리뷰데이터1차는 검수현황과 기사조회에서 조회 전용으로 사용할 수 있습니다. 검수 작업은 올패스데이터에서 진행하세요.')
+quality_mode = False
+if navigation.title == '자동검수':
+    reviewer = authenticate_reviewer()
+    quality_mode = st.sidebar.radio('자동검수 구분', ['일반검수', '품질검증'],
+                                    key='validation_quality_mode', horizontal=True) == '품질검증'
+active_source = render_source_selector(assignee)
+
+def pending_review_input():
+    # 이전 화면에서 제출에 실패한 입력은 사용자가 처리할 때까지 기존 폼에서 유지한다.
+    for key in st.session_state:
+        if key.startswith('review_work_') and key.endswith('_expected'):
+            field = key.removesuffix('_expected')
+            row = st.session_state[key]
+            original = row['modified_form'] if row['modified_form'] is not None else row['original_form']
+            if st.session_state.get(field+'_error') or st.session_state.get(field,original)!=original:
+                return True
+    return False
+
+
+if quality_mode:
+    from execution.quality_screen import render_quality
+    render_quality(reviewer)
+elif active_source != 'all_pass_ner_tagged_5' and navigation.title in ('휴먼검수','계엄기사','자동검수') and pending_review_input():
+    import runpy
+    runpy.run_path(str(Path(__file__).parent / 'pages/review_data.py'), init_globals={
+        'REVIEW_WORK_METHOD': {'휴먼검수':'LLM검수','계엄기사':'휴먼검수','자동검수':'일괄처리'}[navigation.title],
+    })
 else:
     navigation.run()

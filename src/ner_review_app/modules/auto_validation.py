@@ -4,8 +4,11 @@
 # * 작성일: 2026-12-01
 # * 설명: 저장 출처를 유지한 일괄처리·추가검수 통합 조회
 # ***************************************************
-from src.config.source_versions import VISIBLE_SOURCE_VERSION, visible_review_versions, visible_version_sql
+from src.config.source_versions import VISIBLE_SOURCE_VERSION, visible_review_versions
 import streamlit as st
+from src.ner_review_app.modules.review_lookup import article_list, press_versions, id_bounds
+from src.ner_review_app.modules.reviewer_auth import ALL_REVIEWERS
+from src.ner_review_app.modules.automatic_review_scope import automatic_status_ctes, automatic_lookup_ctes
 from src.ner_review_app.modules.postgredb import get_postgre_connect
 from src.ner_review_app.modules.review_rows import invalidate_review_rows
 from src.ner_review_app.modules.review_statistics import load_review_data
@@ -13,100 +16,108 @@ from src.ner_review_app.modules.review_snapshot import snapshot_expression, save
 from src.ner_review_app.modules.article_reviews import load_article_view
 
 
-VALIDATION_CTE = f"""
-    WITH validation AS (
-        SELECT 'batch'::text AS storage, h.data_version, h.press, h.doc_id, h.sentence_id,
-               h.original_form, h.modified_form, h.review_status, h.is_modified,
-               h.assignee, h.change_log, h.xmin::text AS row_version
-        FROM public.ner_human_review h
-        WHERE {visible_version_sql('h.data_version')} AND h.review_method = '일괄처리' AND h.assignee = %s
-        UNION ALL
-        SELECT 'add'::text AS storage, a.data_version, a.press, a.doc_id, a.sentence_id,
-               a.original_form, a.modified_form, a.review_status, a.is_modified,
-               a.assignee, a.change_log, a.xmin::text AS row_version
-        FROM public.ner_human_review_add a WHERE {visible_version_sql('a.data_version')} AND a.assignee = %s
-    )
-"""
-
 VALIDATION_VERSIONS = [VISIBLE_SOURCE_VERSION, *visible_review_versions()]
 
 
-def validation_source(reviewer):
-    if reviewer is None:
-        return VALIDATION_CTE.replace(' AND h.assignee = %s', '').replace(' AND a.assignee = %s', ''), []
-    return VALIDATION_CTE, [reviewer, reviewer]
+def validation_source(reviewer, press=None, doc_id=None, details=True, search=""):
+    rows, params = automatic_lookup_ctes(press, doc_id, details, id_bounds(search))
+    owner = None if reviewer in (None, ALL_REVIEWERS) else reviewer
+    return ('WITH ' + rows + ''', validation AS (
+        SELECT * FROM automatic_review_rows WHERE (%s::text IS NULL OR assignee=%s)
+    )''', [*params, owner, owner])
 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def load_completed_validation_scopes():
-    scopes = []
-    for storage, table, method in (
-        ('batch', 'ner_human_review', "AND r.review_method='일괄처리'"),
-        ('add', 'ner_human_review_add', ''),
-    ):
-        lookup = f'''SELECT r.press FROM public.{table} r WHERE r.data_version=v.data_version
-            AND r.press IS NOT NULL AND r.review_status='완료' {method}'''
-        scopes.append(f'''{storage}_scopes AS (
-            SELECT v.data_version, found.press FROM versions v
-            CROSS JOIN LATERAL ({lookup} ORDER BY r.press LIMIT 1) found
-            UNION ALL
-            SELECT v.data_version, found.press FROM {storage}_scopes v
-            CROSS JOIN LATERAL ({lookup} AND r.press>v.press ORDER BY r.press LIMIT 1) found
-        )''')
-    query = 'WITH RECURSIVE versions AS (SELECT unnest(%s::text[]) AS data_version), ' + ', '.join(scopes)
+    query, params = validation_source(None)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
-        return conn.execute(query + '''SELECT press, data_version, 'batch' AS storage FROM batch_scopes
-            UNION ALL SELECT press, data_version, 'add' AS storage FROM add_scopes
-            ORDER BY press, data_version DESC''', (VALIDATION_VERSIONS,)).fetchall()
+        conn.execute("SET LOCAL statement_timeout='30s'")
+        return conn.execute(query + '''SELECT DISTINCT press,data_version,storage FROM validation
+            WHERE review_status='완료' ORDER BY press,data_version DESC''', params,prepare=False).fetchall()
 
 
 def load_validation_scopes(reviewer):
     if reviewer is None:
         return load_completed_validation_scopes()
+    query, params = validation_source(reviewer, details=False)
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
-        return conn.execute('''
-            SELECT DISTINCT press, data_version, 'batch' AS storage FROM public.ner_human_review
-            WHERE assignee=%s AND data_version=ANY(%s) AND press IS NOT NULL AND review_method='일괄처리'
-            UNION ALL
-            SELECT DISTINCT press, data_version, 'add' AS storage FROM public.ner_human_review_add
-            WHERE assignee=%s AND data_version=ANY(%s) AND press IS NOT NULL
-            ORDER BY press, data_version DESC
-        ''', (reviewer, VALIDATION_VERSIONS, reviewer, VALIDATION_VERSIONS)).fetchall()
+        conn.execute("SET LOCAL statement_timeout='30s'")
+        return conn.execute(query + '''SELECT DISTINCT press,data_version,storage FROM validation
+            ORDER BY press,data_version DESC''', params,prepare=False).fetchall()
+
+
+def load_validation_presses(reviewer):
+    """선택 메뉴에는 언론사별 유효 대상의 존재만 확인한다."""
+    if reviewer is None:
+        return [{'press': press} for press in sorted({r['press'] for r in load_completed_validation_scopes()})]
+    owner = None if reviewer == ALL_REVIEWERS else reviewer
+    query = '''WITH candidates AS NOT MATERIALIZED (
+        SELECT 'batch'::text AS storage,h.data_version,h.press,h.doc_id,h.sentence_id,
+               h.assignee,h.updated_at,h.xmin::text AS row_version
+        FROM public.ner_human_review h
+        WHERE h.data_version=ANY(%s) AND h.review_method='일괄처리'
+        UNION ALL
+        SELECT 'add'::text,a.data_version,a.press,a.doc_id,a.sentence_id,
+               a.assignee,a.updated_at,a.xmin::text
+        FROM public.ner_human_review_add a WHERE a.data_version=ANY(%s)
+    ), presses AS (
+        SELECT unnest(%s::text[]) AS press
+    )
+    SELECT p.press FROM presses p CROSS JOIN LATERAL (
+        SELECT 1 FROM candidates c WHERE c.press=p.press
+          AND (%s::text IS NULL OR c.assignee=%s)
+          AND EXISTS (SELECT 1 FROM public.ner_documents n
+              WHERE n.data_version='all_pass_ner_tagged_5' AND n.publisher=c.press
+                AND n.doc_id=c.doc_id AND n.sentence_id=c.sentence_id)
+          AND (%s::text IS NULL OR (
+              SELECT latest.assignee FROM candidates latest
+              WHERE latest.press=c.press AND latest.doc_id=c.doc_id
+                AND latest.sentence_id=c.sentence_id AND latest.storage=c.storage
+              ORDER BY latest.updated_at DESC NULLS LAST,latest.data_version DESC,latest.row_version DESC
+              LIMIT 1
+          )=%s)
+        LIMIT 1
+    ) valid ORDER BY p.press'''
+    with get_postgre_connect() as conn:
+        conn.execute('SET TRANSACTION READ ONLY')
+        conn.execute("SET LOCAL statement_timeout='30s'")
+        return article_list(conn,query,[VALIDATION_VERSIONS,VALIDATION_VERSIONS,list(press_versions(VALIDATION_VERSIONS,True)),owner,owner,owner,owner])
 
 
 def load_validation_articles(reviewer, press, version, storage, status, search, after='', retained=None):
     if reviewer is None:
         status, retained = '완료', None
-    query, params = validation_source(reviewer)
-    params.extend([VALIDATION_VERSIONS, press, version, version, storage, storage, search, f'%{search}%', f'%{search}%',
-                   press, f'%{search}%', status, status, retained, after])
+    query, params = validation_source(reviewer, press, details=False,search=search)
+    params.extend([press, version, version, storage, storage, search, f'%{search}%', f'%{search}%',
+                   press, f'%{search}%', status, status, after])
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
-        rows = conn.execute(query + ''', matching_articles AS (
-            SELECT doc_id, COUNT(*) AS sentence_count,
-                   BOOL_AND(review_status IS NOT DISTINCT FROM '완료') AS completed
+        conn.execute("SET LOCAL statement_timeout='30s'")
+        rows = article_list(conn,query + f''', selected_validation AS (
+            SELECT press,doc_id,sentence_id,review_status
             FROM validation
-            WHERE data_version = ANY(%s) AND press = %s AND (%s::text IS NULL OR data_version = %s)
+            WHERE press = %s AND (%s::text IS NULL OR data_version = %s)
               AND (%s::text IS NULL OR storage = %s)
-            GROUP BY doc_id
-            HAVING (%s = '' OR BOOL_OR(doc_id ILIKE %s OR sentence_id ILIKE %s)
+        ), {automatic_status_ctes('selected_validation')}, matching_articles AS (
+            SELECT * FROM automatic_articles a
+            WHERE (%s = '' OR a.doc_id ILIKE %s
+                    OR a.doc_id IN (SELECT v.doc_id FROM selected_validation v WHERE v.sentence_id ILIKE %s)
                     OR EXISTS (SELECT 1 FROM (SELECT * FROM public.ner_documents WHERE data_version='all_pass_ner_tagged_5') n
-                        WHERE n.publisher=%s AND n.doc_id=validation.doc_id AND n.sentence_id ILIKE %s))
-               AND (%s = '전체' OR BOOL_AND(review_status IS NOT DISTINCT FROM '완료') = (%s = '완료')
-                    OR doc_id = %s)
+                        WHERE n.publisher=%s AND n.doc_id=a.doc_id AND n.sentence_id ILIKE %s OFFSET 0))
+               AND (%s = '전체' OR a.completed = (%s = '완료'))
         ), counted_articles AS (
             SELECT *, COUNT(*) OVER () AS article_count FROM matching_articles
         )
             SELECT * FROM counted_articles WHERE doc_id > %s
             ORDER BY doc_id LIMIT 11
-        ''', params).fetchall()
+        ''', params)
     return rows[:10], len(rows) > 10
 
 
 def load_validation_sentences(reviewer, press, doc_id, version, storage, sentence_id=None):
-    query, params = validation_source(reviewer)
+    query, params = validation_source(reviewer, press, doc_id)
     params.extend([press, doc_id, version, version, storage, storage, sentence_id, sentence_id])
     completed_article = ''
     if reviewer is None:
@@ -117,6 +128,7 @@ def load_validation_sentences(reviewer, press, doc_id, version, storage, sentenc
         params.extend([version, version, storage, storage])
     with get_postgre_connect() as conn:
         conn.execute('SET TRANSACTION READ ONLY')
+        conn.execute("SET LOCAL statement_timeout='30s'")
         snapshot_sql = snapshot_expression('v.press','v.doc_id','v.sentence_id')
         return conn.execute(query + f'''
             SELECT v.*, {snapshot_sql} AS review_snapshot, v.change_log -> -1 AS last_change,
@@ -131,14 +143,15 @@ def load_validation_sentences(reviewer, press, doc_id, version, storage, sentenc
               AND (%s::text IS NULL OR storage=%s)
               AND (%s::text IS NULL OR sentence_id=%s) {completed_article}
             ORDER BY data_version DESC, sentence_id, storage
-        ''', params).fetchall()
+        ''', params,prepare=False).fetchall()
 
 
 def load_validation_context(press, doc_id, reviewer=None):
-    if reviewer is not None:
-        query, params = validation_source(reviewer)
+    if reviewer not in (None, ALL_REVIEWERS):
+        query, params = validation_source(reviewer, press, doc_id, details=False)
         with get_postgre_connect() as conn:
             conn.execute('SET TRANSACTION READ ONLY')
+            conn.execute("SET LOCAL statement_timeout='30s'")
             owned = conn.execute(query + '''SELECT 1 FROM validation
                 WHERE press=%s AND doc_id=%s AND data_version=ANY(%s) LIMIT 1''',
                 [*params, press, doc_id, VALIDATION_VERSIONS]).fetchone()
